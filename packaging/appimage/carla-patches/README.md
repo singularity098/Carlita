@@ -27,6 +27,10 @@ rebuilds `carla-bridge-native` from that Carla version with these patches.
 - `vst3-ui-size.patch`: when a VST3 editor answers a new window size with
   another one (`checkSizeConstraint`: Modometer keeps its 16:9 shape),
   Carla resized its window to that size but never called the editor's
-  `onSize`, so the editor went on drawing at its old size while its window
-  went back and forth between the two sizes. The patched Carla calls
-  `onSize` with the size the editor took, as the VST3 SDK says a host does.
+  `onSize`, so the editor went on drawing at its old size. It also left the
+  plugin's own window at the size it turned down, and Carla's window
+  follows that window, so it went back to that size, was asked about it
+  again, and the window went back and forth between the two sizes for a
+  while. The patched Carla resizes the plugin's window along with its own,
+  remembers the size, and calls `onSize` with the size the editor took, as
+  the VST3 SDK says a host does.

@@ -38,6 +38,18 @@ const RESIZE_SETTLE: Duration = Duration::from_millis(300);
 /// plugin's own early resizes (JUCE's editors make some while they open)
 /// and undid the first fit.
 const EMBED_SETTLE: Duration = Duration::from_secs(2);
+/// An editor that changes size by itself, back and forth between two sizes,
+/// four times within this long is flipping (see `Embedded::flipping`).
+const FLIP_WINDOW: Duration = Duration::from_millis(1500);
+/// How often an editor that went back to a size it turned down is given
+/// the size it took instead, before Carlita stops trying.
+const MAX_REASKS: u32 = 10;
+/// How long after giving an editor a size to wait for Carla to resize the
+/// window the plugin is in, before deciding that the plugin did not follow
+/// (see `Embedder::check_content`). Carla only does it from its idle, which
+/// can wait while the engine is busy (loading the other plugins of a
+/// preset).
+const CONTENT_PATIENCE: Duration = Duration::from_secs(4);
 /// How often to put an editor back if something (a window manager) takes it
 /// out of Carlita's window again.
 const MAX_REEMBED: u32 = 5;
@@ -243,6 +255,8 @@ struct Fit {
     to: (u32, u32),
     /// The size of what it draws in before (see `Embedder::content_size`).
     content: Option<(u32, u32)>,
+    /// When it was given.
+    at: Instant,
 }
 
 /// How far `a` is from `b`, in pixels.
@@ -279,6 +293,14 @@ struct Embedded {
     /// A size it was given and the size it took instead (it keeps its
     /// shape): it is not given that size again while it has that one.
     answered: Option<((u32, u32), (u32, u32))>,
+    /// How often it was given its answer again (see `MAX_REASKS`).
+    reasks: u32,
+    /// The sizes it changed to by itself lately, and when (see
+    /// `FLIP_WINDOW`).
+    own_sizes: Vec<(Instant, (u32, u32))>,
+    /// It flipped between two sizes and was held at one: it is not fitted
+    /// again until the area changes size.
+    pinned: bool,
     /// When to look at what it draws in, once it has kept its size.
     content_due: Option<Instant>,
     /// The plugin did not follow a size it was given (see `check_content`):
@@ -290,6 +312,19 @@ struct Embedded {
 }
 
 impl Embedded {
+    /// Notes a size it changed to by itself, and returns the two sizes it
+    /// keeps going back and forth between, the latest first, if it does.
+    fn flipping(&mut self, size: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
+        let now = Instant::now();
+        self.own_sizes
+            .retain(|(t, _)| now.duration_since(*t) < FLIP_WINDOW);
+        self.own_sizes.push((now, size));
+        match self.own_sizes.as_slice() {
+            [.., (_, a), (_, b), (_, c), (_, d)] if a == c && b == d && a != b => Some((*d, *c)),
+            _ => None,
+        }
+    }
+
     /// Where the editor belongs inside its holder while it is shown.
     fn offset(&self) -> Option<(i32, i32)> {
         self.shown
@@ -481,6 +516,9 @@ impl Embedder {
                     // The editor keeps its size (centred and cut to the
                     // area) until the area stops changing.
                     self.fit_due = Some(Instant::now() + RESIZE_SETTLE);
+                    for e in self.embedded.values_mut() {
+                        e.pinned = false;
+                    }
                 }
                 for key in self.embedded.keys().copied().collect::<Vec<_>>() {
                     self.place(key);
@@ -839,6 +877,9 @@ impl Embedder {
                 fit: None,
                 requested: None,
                 answered: None,
+                reasks: 0,
+                own_sizes: Vec::new(),
+                pinned: false,
                 content_due: Some(Instant::now() + RESIZE_SETTLE),
                 no_fit: false,
                 wine_told: None,
@@ -904,16 +945,18 @@ impl Embedder {
         let Some((min, max)) = limits else {
             return;
         };
-        if e.no_fit || self.area.width == 0 || self.area.height == 0 {
+        if e.no_fit || e.pinned || self.area.width == 0 || self.area.height == 0 {
             return;
         }
         let w = self.area.width.clamp(min.0, max.0.max(min.0));
         let h = self.area.height.clamp(min.1, max.1.max(min.1));
         if (w, h) != (e.width, e.height) && e.answered != Some(((w, h), (e.width, e.height))) {
+            e.reasks = 0;
             e.fit = Some(Fit {
                 from: (e.width, e.height),
                 to: (w, h),
                 content,
+                at: Instant::now(),
             });
             e.requested = Some((w, h));
             let mut aux = ConfigureWindowAux::new().width(w).height(h);
@@ -922,6 +965,16 @@ impl Embedder {
             }
             let _ = self.conn.configure_window(e.window, &aux);
         }
+    }
+
+    /// Asks for a new size of an editor, where it is in its holder.
+    fn request(conn: &RustConnection, e: &mut Embedded, size: (u32, u32)) {
+        e.requested = Some(size);
+        let mut aux = ConfigureWindowAux::new().width(size.0).height(size.1);
+        if let Some((x, y)) = e.offset() {
+            aux = aux.x(x).y(y);
+        }
+        let _ = conn.configure_window(e.window, &aux);
     }
 
     /// The size of what an editor draws in: following its only child (and
@@ -1099,9 +1152,26 @@ impl Embedder {
     /// size of what the plugin draws, so that is centred (rather than drawn
     /// in the top-left corner of a larger window), and stops fitting it.
     fn check_content(&mut self, key: u64) {
-        let Some(e) = self.embedded.get_mut(&key) else {
+        let Some(e) = self.embedded.get(&key) else {
             return;
         };
+        // The window Carla holds (the first in the chain) follows Carla's
+        // window from Carla's idle: until it has, the plugin has not heard
+        // of its new size yet, and keeping its old one says nothing.
+        if let Some(fit) = e.fit.filter(|f| f.at.elapsed() < CONTENT_PATIENCE) {
+            let (window, size) = (e.window, (e.width, e.height));
+            let first = self
+                .content_chain(window)
+                .first()
+                .and_then(|&w| self.conn.get_geometry(w).ok()?.reply().ok())
+                .map(|g| (g.width as u32, g.height as u32));
+            if first.is_some() && first != Some(size) && first == fit.content {
+                let e = self.embedded.get_mut(&key).unwrap();
+                e.content_due = Some(Instant::now() + RESIZE_SETTLE);
+                return;
+            }
+        }
+        let e = self.embedded.get_mut(&key).unwrap();
         e.content_due = None;
         // Settled: whatever happens next is not an answer to this fit.
         let (window, size, fit) = (e.window, (e.width, e.height), e.fit.take());
@@ -1623,17 +1693,81 @@ impl Embedder {
                             // its own shape (Modometer keeps 16:9), and
                             // fitting it again would make it flip between
                             // the two sizes.
+                            //
+                            // Carla's VST3 host (before `vst3-ui-size.patch`)
+                            // put its window back to the size the plugin
+                            // turned down, and asked again, over and over:
+                            // the editor is given the size it took again
+                            // when it goes back to the one it turned down,
+                            // and held at one size when it keeps flipping
+                            // between two by itself anyway.
                             let own = e.requested.take() == Some(size);
                             let reverted = e
                                 .fit
                                 .is_none_or(|f| distance(size, f.to) >= distance(f.from, f.to));
                             if !own {
-                                match e.fit {
-                                    Some(f) if !reverted => e.answered = Some((f.to, size)),
-                                    _ if e.embedded_at.elapsed() < EMBED_SETTLE => {
-                                        self.fit_due = Some(Instant::now() + RESIZE_SETTLE);
+                                let flipping = e.flipping(size);
+                                let turned_down = e
+                                    .answered
+                                    .filter(|&(asked, took)| asked == size && took != size)
+                                    .filter(|_| e.reasks < MAX_REASKS);
+                                if let Some((_, took)) = turned_down {
+                                    e.reasks += 1;
+                                    log::debug!(
+                                        "editor went back to {}x{}, which it turned down; \
+                                         giving it {}x{} again",
+                                        size.0,
+                                        size.1,
+                                        took.0,
+                                        took.1
+                                    );
+                                    Self::request(&self.conn, e, took);
+                                } else if let Some((now, before)) = flipping {
+                                    // Keep the one that is not the size
+                                    // Carlita asked for, or else the smaller.
+                                    let asked = e.fit.map(|f| f.to).or(e.answered.map(|a| a.0));
+                                    let keep = if asked == Some(now) {
+                                        before
+                                    } else if asked == Some(before) {
+                                        now
+                                    } else if u64::from(before.0) * u64::from(before.1)
+                                        < u64::from(now.0) * u64::from(now.1)
+                                    {
+                                        before
+                                    } else {
+                                        now
+                                    };
+                                    let other = if keep == now { before } else { now };
+                                    log::info!(
+                                        "editor keeps flipping between {}x{} and {}x{}; \
+                                         holding it at {}x{}",
+                                        now.0,
+                                        now.1,
+                                        before.0,
+                                        before.1,
+                                        keep.0,
+                                        keep.1
+                                    );
+                                    e.pinned = true;
+                                    e.answered = Some((other, keep));
+                                    e.own_sizes.clear();
+                                    if keep != size {
+                                        Self::request(&self.conn, e, keep);
                                     }
-                                    _ => {}
+                                } else {
+                                    match e.fit {
+                                        Some(f) if !reverted => {
+                                            if size != f.to {
+                                                e.answered = Some((f.to, size));
+                                            }
+                                        }
+                                        _ if e.embedded_at.elapsed() < EMBED_SETTLE
+                                            && !e.pinned =>
+                                        {
+                                            self.fit_due = Some(Instant::now() + RESIZE_SETTLE);
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
                             e.content_due = Some(Instant::now() + RESIZE_SETTLE);
@@ -1670,7 +1804,7 @@ impl Embedder {
                     if let Some(k) = self.key_for_window(p.window) {
                         let declared = self.resizable.contains(&k);
                         let limits = self.size_limits(p.window, declared);
-                        if limits != self.embedded[&k].limits {
+                        if limits != self.embedded[&k].limits && !self.embedded[&k].pinned {
                             self.fit_resizable(k);
                         }
                     }

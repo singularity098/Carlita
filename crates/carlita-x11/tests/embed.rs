@@ -491,6 +491,11 @@ enum Plugin {
     /// top-left corner (as Superior Drummer does through yabridge): Carla
     /// resizes the wrapper it holds, but the window inside stays as it is.
     DoesNotFollow,
+    /// Keeps 16:9 and follows its own window, as JUCE's and VSTGUI's
+    /// editors do: when its window is resized to a size it does not take,
+    /// it puts the window back to the nearest one it does, a moment later
+    /// (from its own event loop).
+    SixteenNineFollows,
 }
 
 /// Plays the part of Carla's own VST3 host (the pinned commit of its main
@@ -504,10 +509,25 @@ struct FakeCarla {
     resizes: std::sync::Arc<std::sync::atomic::AtomicU32>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    plugin_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FakeCarla {
     fn start(title: &str, w: u16, h: u16, plugin: Plugin) -> FakeCarla {
+        Self::start_with(title, w, h, plugin, false, Duration::from_millis(16))
+    }
+
+    /// `patched`: Carla resizes the plugin's window too when the plugin
+    /// answers a size with another one (`vst3-ui-size.patch`). `idle`: how
+    /// often Carla's idle runs (it waits while the engine loads plugins).
+    fn start_with(
+        title: &str,
+        w: u16,
+        h: u16,
+        plugin: Plugin,
+        patched: bool,
+        idle: Duration,
+    ) -> FakeCarla {
         use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         use std::sync::Arc;
         let (conn, screen) = x11rb::connect(None).unwrap();
@@ -548,7 +568,7 @@ impl FakeCarla {
             conn.map_window(inner).unwrap();
         }
         let constrain = move |(w, h): (u32, u32)| match plugin {
-            Plugin::SixteenNine => {
+            Plugin::SixteenNine | Plugin::SixteenNineFollows => {
                 let w = w.min((h as f32 * 16.0 / 9.0).round() as u32);
                 (w, (w as f32 * 9.0 / 16.0).round() as u32)
             }
@@ -562,6 +582,41 @@ impl FakeCarla {
 
         let resizes = Arc::new(AtomicU32::new(0));
         let stop = Arc::new(AtomicBool::new(false));
+        let plugin_thread = matches!(plugin, Plugin::SixteenNineFollows).then(|| {
+            let s = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let (conn, _) = x11rb::connect(None).unwrap();
+                conn.change_window_attributes(
+                    child,
+                    &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+                )
+                .unwrap();
+                conn.flush().unwrap();
+                let mut tick = 0u64;
+                while !s.load(Ordering::Relaxed) {
+                    let mut last = None;
+                    while let Ok(Some(ev)) = conn.poll_for_event() {
+                        if let x11rb::protocol::Event::ConfigureNotify(c) = ev {
+                            last = Some((c.width as u32, c.height as u32));
+                        }
+                    }
+                    if let Some(size) = last {
+                        let c = constrain(size);
+                        if c != size {
+                            conn.configure_window(
+                                child,
+                                &ConfigureWindowAux::new().width(c.0).height(c.1),
+                            )
+                            .unwrap();
+                            conn.flush().unwrap();
+                        }
+                    }
+                    // An event loop that is not in step with Carla's.
+                    tick += 1;
+                    std::thread::sleep(Duration::from_millis(7 + tick * 13 % 23));
+                }
+            })
+        });
         let (r, s) = (Arc::clone(&resizes), Arc::clone(&stop));
         let thread = std::thread::spawn(move || {
             let mut ui = (w as u32, h as u32);
@@ -606,13 +661,20 @@ impl FakeCarla {
                                 &ConfigureWindowAux::new().width(c.0).height(c.1),
                             )
                             .unwrap();
+                            if patched {
+                                conn.configure_window(
+                                    child,
+                                    &ConfigureWindowAux::new().width(c.0).height(c.1),
+                                )
+                                .unwrap();
+                            }
                         } else {
                             ui = size; // on_size
                         }
                     }
                 }
                 conn.flush().unwrap();
-                std::thread::sleep(Duration::from_millis(16));
+                std::thread::sleep(idle);
             }
         });
         FakeCarla {
@@ -621,6 +683,7 @@ impl FakeCarla {
             resizes,
             stop,
             thread: Some(thread),
+            plugin_thread,
         }
     }
 
@@ -633,6 +696,9 @@ impl Drop for FakeCarla {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        if let Some(t) = self.plugin_thread.take() {
             let _ = t.join();
         }
     }
@@ -888,4 +954,81 @@ fn wine_editors_hear_where_they_are() {
 
     host.send(HostCommand::Detach { key: 70 });
     until(|| parent_of(&conn, editor) == root);
+}
+
+/// An editor that keeps its shape and follows its own window (as JUCE's
+/// do) is resized once and then left alone, with Carla patched to resize
+/// the plugin's window along with its own, and with Carla as it is; and it
+/// still fills the area when Carla's idle is slow to answer (while the
+/// engine loads the other plugins of a preset), rather than being taken for
+/// one that does not follow its window.
+#[test]
+fn editors_that_keep_their_shape_settle_at_once() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("no DISPLAY; skipping");
+        return;
+    }
+    let _x = X_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let main = window(&conn, root, 800, 600, b"carlita-test-main-6");
+    conn.map_window(main).unwrap();
+    conn.flush().unwrap();
+    let size = |w| {
+        let g = conn.get_geometry(w).unwrap().reply().unwrap();
+        (g.width, g.height)
+    };
+    let host = EditorHost::spawn();
+    let area = Area {
+        x: 20,
+        y: 50,
+        width: 760,
+        height: 500,
+    };
+    host.send(HostCommand::SetArea {
+        area,
+        uncovered: area,
+    });
+    let cases = [
+        (true, 16, 2),
+        (false, 16, 4),
+        (true, 400, 2),
+        (false, 400, 4),
+    ];
+    for (i, (patched, idle, most)) in cases.into_iter().enumerate() {
+        let key = 70 + i as u64;
+        let title = format!("carlita-editor-{key}");
+        let carla = FakeCarla::start_with(
+            &title,
+            400,
+            225,
+            Plugin::SixteenNineFollows,
+            patched,
+            Duration::from_millis(idle),
+        );
+        host.send(HostCommand::Attach {
+            key,
+            title,
+            parent: main,
+            resizable: true,
+            slow: false,
+        });
+        wait(&host, |e| {
+            matches!(e, HostEvent::Attached { key: k, .. } if k == key).then_some(())
+        });
+        std::thread::sleep(Duration::from_millis(1500 + 6 * idle));
+        let settled = carla.resizes();
+        let case = format!("patched {patched}, idle every {idle} ms");
+        assert_eq!(size(carla.host), (760, 428), "{case}");
+        assert_eq!(size(carla.child), (760, 428), "{case}");
+        assert!(
+            settled <= most,
+            "{case}: the editor changed size {settled} times"
+        );
+        std::thread::sleep(Duration::from_millis(500 + 3 * idle));
+        assert_eq!(carla.resizes(), settled, "{case}: it keeps changing size");
+        host.send(HostCommand::Detach { key });
+        until(|| parent_of(&conn, carla.host) == root);
+        drop(carla);
+    }
 }

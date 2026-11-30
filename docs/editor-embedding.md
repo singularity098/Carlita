@@ -53,21 +53,32 @@ off-screen with XComposite and forwarded synthetic input) was dropped
    not ask again, and Carla rewriting the same `WM_NORMAL_HINTS` (it does
    whenever the plugin's window changes size) does not count as a change.
    Fitting it again each time made such an editor flip between the two
-   sizes. Once an editor has kept a size it was given for 300 ms, the host
+   sizes. If it goes back to the size it turned down (Carla's VST3 host
+   did that by itself, see below), it is given the size it took again, and
+   if it keeps changing size by itself between two sizes (four times within
+   1.5 s), it is held at the one Carlita did not ask for and not fitted
+   again until the area changes size. Once an editor has kept a size it was given for 300 ms, the host
    looks at what the plugin draws in (the window's only child, and its only
    child, while they sit in the corner): if that kept its old size (Superior
    Drummer through yabridge does: Carla resizes yabridge's wrapper, but
    Wine's window in it stays as it was), the editor is given that size back,
    so it is centred rather than drawn in the top-left corner, and it is not
-   fitted to the area again. Carla 2.5
+   fitted to the area again. Carla resizes the window it holds only from its
+   idle, which waits while the engine is loading the other plugins of a
+   preset, so until that window has its new size (for up to 4 s) the host
+   waits rather than take the plugin for one that does not follow. Carla 2.5
    also tells a VST3 editor nothing when its window is resized (LV2 editors
    get `ui:resize`): the editor has to follow its X window by itself, as
    DPF's (Xythos) and Kaia's do. Carla's main branch (the AppImage's) asks a
    VST3 editor's `checkSizeConstraint`, but when the plugin answered with
    another size it resized the window to that and never called `onSize`,
-   so the editor kept drawing at its old size, and the window went back and
-   forth between the two sizes a few times before settling; the AppImage's
-   Carla is patched to call it (`vst3-ui-size.patch`).
+   so the editor kept drawing at its old size. It also left the plugin's
+   window at the size turned down, and as Carla's window follows the
+   plugin's window, it went back to that size, was asked about it again,
+   and so on: the window went back and forth between the two sizes until
+   the timing happened to break the loop. The AppImage's Carla is patched
+   to resize the plugin's window along with its own and to call `onSize`
+   (`vst3-ui-size.patch`).
 5. The editor draws itself and gets real pointer and touch input from the X
    server, so it works with every toolkit (Wine and yabridge included).
    Wine works out where a click lands from where it believes its window is
