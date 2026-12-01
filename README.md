@@ -88,8 +88,10 @@ export CARLA_INCLUDE_DIR="$prefix/include/carla" CARLA_LIB_DIR="$prefix/lib/carl
 packaging/appimage/build-appimage.sh
 ```
 
-CI builds the AppImage on every push and pull request (download it from the
-run's *Carlita-AppImage* artifact) and attaches it to a release for `v*` tags.
+It writes `dist/Carlita-<version>-linux-x86_64.AppImage`. CI builds the
+AppImage on every push and pull request (download it from the run's
+`Carlita-<version>-linux-x86_64` artifact) and attaches it to a release for
+`v*` tags.
 
 This bundles Carla (engine, plugin bridges and the scanner) next to
 Carlita: a pinned commit of Carla's main branch, built by

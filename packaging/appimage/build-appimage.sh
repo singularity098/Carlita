@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds Carlita-<version>-x86_64.AppImage.
+# Builds Carlita-<version>-linux-x86_64.AppImage (packages are named
+# <App>-<version>-<platform>-<architecture>).
 #
 # Carla is built from source by packaging/build-carla.sh (a pinned commit of
 # its main branch, with CLAP and native VST3, and Carlita's patches). To
@@ -77,5 +78,5 @@ find "$APPDIR/usr/lib/carla" -type f | while read -r f; do
 done
 
 mkdir -p "$ROOT/dist"
-ARCH=x86_64 "$TOOLS/appimagetool" "$APPDIR" "$ROOT/dist/Carlita-$VERSION-x86_64.AppImage"
-echo "Built dist/Carlita-$VERSION-x86_64.AppImage"
+ARCH=x86_64 "$TOOLS/appimagetool" "$APPDIR" "$ROOT/dist/Carlita-$VERSION-linux-x86_64.AppImage"
+echo "Built dist/Carlita-$VERSION-linux-x86_64.AppImage"
