@@ -12,6 +12,10 @@ A touch-first plugin chain host for a pedalboard: a Rust app built on the
 [Slint](https://slint.dev) UI, made for a small Linux PC with a ~12"
 touchscreen.
 
+<p align="center">
+  <img src="docs/images/start-screen.webp" alt="Carlita's start screen: the track bar with one track, the presets to load, and the Open chain and Options buttons" width="720">
+</p>
+
 * Several tracks of plugins playing at once (LV2, VST2, VST3, CLAP, LADSPA,
   Carla internals, and Windows plugins bridged with yabridge). Audio and MIDI
   flow from each plugin into the next, and parallel blocks split the signal
@@ -21,26 +25,43 @@ touchscreen.
   While picking, each input lights up when it hears something, and each
   MIDI device when it sends something, and the options set how many inputs
   the interface has.
-* Add, remove, reorder, split and bypass plugins while audio keeps running.
-  **Flip** (next to Mute) turns every plugin on the track that's on off, and
-  every bypassed one on, so one tap swaps between two plugins.
+* Add, remove (with Undo), drag to reorder, split and bypass plugins while
+  audio keeps running. Each track has its own volume and Mute, and **Flip**
+  (next to Mute) turns every plugin on the track that's on off, and every
+  bypassed one on, so one tap swaps between two plugins.
+* The plugin browser searches by name and filters by favorites, format,
+  category (instruments included) and Windows plugins (yabridge). **Best
+  format** lists a plugin that comes in several formats once, in the format
+  that comes first in the order set on the System page.
 * Tracks are tabs in the top bar, which Carlita draws itself in place of the
   window manager's title bar. In fullscreen, it comes down when the mouse
   rests at the **top** edge (and goes when the mouse leaves it), or swipe
   down from the top edge.
 * Swipe in from the **left** edge for the chain and from the **right** edge
-  for options (audio, presets, MIDI learn, WiFi, Bluetooth, display, system),
-  and up from the **bottom** edge for the on-screen piano (Display options
-  set how far in a side swipe can start). With a mouse, a
-  tab shows when the pointer is at an edge (in a window with a frame, just
-  inside the resize border). Each panel has a button that folds it away
-  again.
+  for options (Audio, Presets, MIDI learn, WiFi, Bluetooth, Display, Record,
+  System), and up from the **bottom** edge for the on-screen piano (Display
+  options set how far in a side swipe can start). With a mouse, resting the
+  pointer at the very edge brings a tab or the sidebar in (in a window with a
+  frame, just inside the resize border); a sidebar brought in that way goes
+  again when the pointer leaves it, unless something in it was clicked. Each
+  panel has a button that folds it away again.
 * A preset can be starred to load at startup. Without one, the start screen
-  lists the presets: tap one to load it.
+  (above) lists the presets: tap one to load it. Presets can be hidden from
+  the list (Show hidden presets brings them back).
 * The selected plugin's editor is shown inside Carlita's window, in the main
-  area (editors that can resize fill it).
+  area (editors that can resize fill it). Display options draw editors larger
+  for touch (the plugin editor size), and a plugin with no editor of its own
+  gets sliders and switches for its parameters.
+* Old plugins whose editors are small and cannot be scaled can run on a
+  **hidden display** (Display options, per plugin): the plugin runs on an Xvfb
+  of its own, and Carlita shows a magnified copy of its editor and passes taps,
+  clicks and the wheel on to it. This needs `Xvfb` (package `xvfb`).
+* The System page rescans plugins, sets the plugin format order, and quits or
+  restarts Carlita or the computer. The Audio page picks the driver, devices,
+  input channels, sample rate and buffer size, and shows DSP load, latency and
+  xruns (with a reset).
 * A flat dark look and a choice of themes (Display options).
-* Each plugin can run in its own process, so a crashing plugin is swapped for
+* Each plugin can run in its own process (Audio options → Isolate plugins), so a crashing plugin is swapped for
   a pass-through and the rest of the chain keeps playing.
 * Stem recording (under JACK/PipeWire): at the foot of the chain sidebar,
   open or name a project (projects go in `~/Music/Carlita` unless you pick
@@ -67,6 +88,8 @@ sudo apt install carla carla-dev clang libclang-dev libasound2-dev libxkbcommon-
 ```bash
 cargo run --release -- --windowed
 ```
+
+`xvfb` is only needed at run time for the hidden display, and for the tests.
 
 Carla's headers and library are found with `pkg-config` (`carla-standalone`).
 The `jack` crate's build also needs `jack.pc` (from `libjack-jackd2-dev`, or
@@ -96,7 +119,8 @@ AppImage on every push and pull request (download it from the run's
 This bundles Carla (engine, plugin bridges and the scanner) next to
 Carlita: a pinned commit of Carla's main branch, built by
 `packaging/build-carla.sh` with the patches in
-`packaging/appimage/carla-patches`. `CARLA_PREFIX=/usr` bundles an
+`packaging/appimage/carla-patches` (UI scale for VST2, VST3 and bridged
+editors, and VST3 editor resizing). `CARLA_PREFIX=/usr` bundles an
 installed Carla instead. When PipeWire is running, the AppImage uses PipeWire's JACK
 library, so Carlita talks to PipeWire directly and no `jackd` is needed.
 
@@ -115,23 +139,37 @@ test creates X11 windows and checks that an editor is moved into the main
 window, cut down to the part an overlay leaves uncovered (with a snapshot),
 hidden, shown and handed back, and that clicks on the edge strips, F11 and the
 keyboard focus reach the main window while an editor is shown.
-Both tests skip themselves when JACK or X is not available, unless
-`CARLITA_REQUIRE_ENGINE=1` is set (CI sets it).
+Further embedding tests cover editors that keep their own shape or size and
+Windows (Wine) editors being told where they are on screen after a move. The
+mirror test starts an Xvfb, copies a window on it and plays clicks on it, as
+the hidden display does.
+These tests skip themselves when JACK, X or Xvfb is not available, unless
+`CARLITA_REQUIRE_ENGINE=1` is set (CI sets it). They need `jackd2` and `xvfb`
+installed.
 
 ## Running
 
 | Option | Effect |
 | --- | --- |
 | `--windowed` / `--fullscreen` | Override the saved window mode (F11 toggles it) |
-| `--kiosk` | Fullscreen, for boot-to-app setups (see `packaging/kiosk/`) |
+| `--kiosk` | Same as `--fullscreen`; used by the boot-to-app setup in `packaging/kiosk/` |
 | `--no-preset` | Do not load the default preset at startup (the start screen lists the presets instead) |
-| `CARLITA_HOME=dir` | Keep settings, presets and the plugin cache below `dir` |
+| `--version` / `--help` | Print the version, or the options and environment variables |
+| `CARLITA_HOME=dir` | Keep settings, presets, the plugin cache and recording projects below `dir` (in `config/`, `data/`, `cache/` and `projects/`) |
+| `CARLA_LIB_DIR=dir` | The folder with `libcarla_standalone2` and Carla's bridges, when it is not found on its own |
+| `CARLITA_WAYLAND=1` | Open as a native Wayland window instead of through XWayland (plugin editors then open in windows of their own) |
 | `SLINT_BACKEND=winit-software` | Software rendering on machines without OpenGL |
 | `SLINT_BACKEND=winit-femtovg` | The lighter femtovg GPU renderer instead of the default Skia over OpenGL (rougher edges on curves) |
 | `CARLITA_LAZY_REDRAW=1` | Draw the window only when something on it changes, instead of on every display frame (less GPU work while idle, but sidebars may stutter on high-refresh displays) |
 
 Files are stored in `~/.config/carlita/settings.json`,
-`~/.local/share/carlita/presets/*.json` and `~/.cache/carlita/plugins.json`.
+`~/.local/share/carlita/presets/*.json` and `~/.cache/carlita/plugins.json`
+(next to `scan.log`, which says what the last plugin scan found and why
+plugins failed). Recording projects go in `~/Music/Carlita` (the XDG music
+folder) unless another folder is picked in options → Record.
+
+Carlita opens its window through X11 (XWayland on a Wayland desktop), since
+plugin editors are X11 windows and are shown inside it by reparenting.
 
 ## Layout
 
@@ -139,8 +177,8 @@ Files are stored in `~/.config/carlita/settings.json`,
 | --- | --- |
 | `crates/carla-sys` | bindgen bindings to `libcarla_standalone2` |
 | `crates/carlita-core` | Rig model (tracks, chains, parallel blocks, routing), presets, settings, plugin catalog and scanner, MIDI learn. Contains no FFI and has full unit tests. |
-| `crates/carlita-engine` | Engine thread that owns the Carla host: commands in, events and meters out |
-| `crates/carlita-x11` | Finds plugin editor windows and shows them inside the main window (reparenting) |
+| `crates/carlita-engine` | Engine thread that owns the Carla host: commands in, events and meters out. Also starts the hidden displays (Xvfb) |
+| `crates/carlita-x11` | Finds plugin editor windows and shows them inside the main window (reparenting), and mirrors editors on hidden displays |
 | `crates/carlita-system` | NetworkManager, BlueZ and logind over D-Bus |
 | `crates/carlita` | The Slint app (`ui/*.slint`) and the glue between all of the above |
 
