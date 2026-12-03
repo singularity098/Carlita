@@ -2,7 +2,8 @@
 import { Theme } from "theme.slint";
 import { BigButton, Chip, Tip } from "widgets.slint";
 import { PluginItem } from "types.slint";
-import { LineEdit, ListView } from "std-widgets.slint";
+import { LineEdit } from "std-widgets.slint";
+import { ListView } from "scrollview.slint";
 
 export component PluginBrowser inherits Rectangle {
     in property <[PluginItem]> plugins;
