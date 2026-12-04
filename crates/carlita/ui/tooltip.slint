@@ -30,9 +30,16 @@ export component Tip {
     in property <bool> hover;
     in property <bool> pressed;
     property <int> mine: -1;
+    // A press dismisses the tip until the mouse leaves the control: a
+    // control that goes away when clicked (a preset that loads, a dialog's
+    // button) would otherwise ask for its tip again on release and leave it
+    // behind, where nothing takes it back.
+    property <bool> dismissed: false;
 
     function update() {
-        if root.hover && !root.pressed && root.text != "" {
+        if root.pressed { root.dismissed = true; }
+        if !root.hover { root.dismissed = false; }
+        if root.hover && !root.pressed && !root.dismissed && root.text != "" {
             Tips.serial += 1;
             root.mine = Tips.serial;
             Tips.x = root.absolute-position.x;
@@ -48,7 +55,7 @@ export component Tip {
     changed pressed => { root.update(); }
     // A tip that changes while it shows (a button whose meaning flips).
     changed text => {
-        if root.hover && Tips.serial == root.mine {
+        if root.hover && !root.dismissed && Tips.serial == root.mine {
             Tips.text = root.text;
         }
     }
