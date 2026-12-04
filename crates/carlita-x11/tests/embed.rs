@@ -1090,3 +1090,102 @@ fn editors_that_resize_themselves_are_reported() {
     host.send(HostCommand::Detach { key: 80 });
     until(|| parent_of(&conn, editor) == root);
 }
+
+#[test]
+fn snapshots_follow_the_editor_when_the_area_changes() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("no DISPLAY; skipping");
+        return;
+    }
+    let _x = X_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let main = window(&conn, root, 1100, 800, b"carlita-test-main-8");
+    conn.map_window(main).unwrap();
+    // A fixed-size editor.
+    let editor = window(&conn, root, 200, 100, b"carlita-editor-90");
+    let mut hints = WmSizeHints::new();
+    hints.min_size = Some((200, 100));
+    hints.max_size = Some((200, 100));
+    hints.set_normal_hints(&conn, editor).unwrap();
+    conn.map_window(editor).unwrap();
+    conn.flush().unwrap();
+
+    let host = EditorHost::spawn();
+    let area = Area {
+        x: 20,
+        y: 50,
+        width: 760,
+        height: 500,
+    };
+    host.send(HostCommand::SetArea {
+        area,
+        uncovered: area,
+    });
+    host.send(HostCommand::Attach {
+        key: 90,
+        title: "carlita-editor-90".into(),
+        parent: main,
+        resizable: false,
+        slow: false,
+    });
+    wait(&host, |e| {
+        matches!(e, HostEvent::Attached { key: 90, .. }).then_some(())
+    });
+
+    // Something covers the editor's top (the track bar, brought down while
+    // the window is dragged): a snapshot of it, where it is.
+    let below = Area {
+        x: 0,
+        y: 280,
+        width: 1100,
+        height: 520,
+    };
+    host.send(HostCommand::SetArea {
+        area,
+        uncovered: below,
+    });
+    let at = wait(&host, |e| match e {
+        HostEvent::Snapshot { key: 90, x, y, .. } => Some((x, y)),
+        _ => None,
+    });
+    assert_eq!(at, (300, 250));
+
+    // The window is maximized: the editor is centred in the larger area,
+    // and its snapshot goes with it rather than staying behind.
+    let large = Area {
+        x: 20,
+        y: 50,
+        width: 1060,
+        height: 700,
+    };
+    host.send(HostCommand::SetArea {
+        area: large,
+        uncovered: large,
+    });
+    let moved = wait(&host, |e| match e {
+        HostEvent::SnapshotMoved { key: 90, x, y } => Some((x, y)),
+        HostEvent::SnapshotStale { key: 90 } => panic!("snapshot dropped, not moved"),
+        _ => None,
+    });
+    assert_eq!(moved, (20 + 430, 50 + 300));
+
+    // The area gets too short for the editor, which is cut off: the
+    // snapshot no longer matches it and goes.
+    let short = Area {
+        x: 20,
+        y: 50,
+        width: 1060,
+        height: 80,
+    };
+    host.send(HostCommand::SetArea {
+        area: short,
+        uncovered: short,
+    });
+    wait(&host, |e| {
+        matches!(e, HostEvent::SnapshotStale { key: 90 }).then_some(())
+    });
+
+    host.send(HostCommand::Detach { key: 90 });
+    until(|| parent_of(&conn, editor) == root);
+}

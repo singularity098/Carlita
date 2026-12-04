@@ -182,6 +182,14 @@ pub enum HostEvent {
     SnapshotStale {
         key: u64,
     },
+    /// The editor moved in the main window (the area changed: the window
+    /// was maximized, say) and kept its size: draw its snapshot at `x`, `y`
+    /// now, under where the editor is, rather than where it was.
+    SnapshotMoved {
+        key: u64,
+        x: i32,
+        y: i32,
+    },
     /// F11 was pressed in Carlita's window, wherever the keyboard focus was
     /// (an editor that has the focus would otherwise keep the key).
     ToggleFullscreen,
@@ -290,6 +298,8 @@ struct Embedded {
     /// While the holder is mapped: where the whole editor is, and the part
     /// of it the holder shows (the rest is under an overlay).
     shown: Option<(Area, Area)>,
+    /// Where the UI draws the editor's last snapshot (see `place`).
+    snapped: Option<Area>,
     /// The size limits it was last fitted with: Carla rewrites the same
     /// `WM_NORMAL_HINTS` whenever the plugin's window changes size, and
     /// only a real change should fit the editor again.
@@ -897,6 +907,7 @@ impl Embedder {
                 reembeds: 0,
                 embedded_at: Instant::now(),
                 shown: None,
+                snapped: None,
                 limits: None,
                 fit: None,
                 requested: None,
@@ -1253,8 +1264,28 @@ impl Embedder {
             }
         };
         let part = full.intersect(&self.uncovered);
-        if e.shown == Some((full, full)) && part != full {
-            self.snapshot(key, full);
+        // The UI draws the snapshot where the editor was when it was taken.
+        // When the editor moves (the area grew or shrank: the window was
+        // maximized, or snapped to a screen edge), the snapshot goes with it,
+        // or, when the editor's size changed too, goes away; left behind, it
+        // showed beside the editor as a stale copy of it.
+        if let Some(s) = e.snapped.filter(|s| *s != full) {
+            let e = self.embedded.get_mut(&key).unwrap();
+            if (s.width, s.height) == (full.width, full.height) && !full.is_empty() {
+                e.snapped = Some(full);
+                self.emit(HostEvent::SnapshotMoved {
+                    key,
+                    x: full.x,
+                    y: full.y,
+                });
+            } else {
+                e.snapped = None;
+                self.emit(HostEvent::SnapshotStale { key });
+            }
+        }
+        let e = &self.embedded[&key];
+        if e.shown == Some((full, full)) && part != full && self.snapshot(key, full) {
+            self.embedded.get_mut(&key).unwrap().snapped = Some(full);
         }
         if part.is_empty() {
             let e = self.embedded.get_mut(&key).unwrap();
@@ -1346,21 +1377,27 @@ impl Embedder {
     }
 
     /// Reads what the editor shows (it is uncovered, see `place`) and sends
-    /// it as RGBA.
-    fn snapshot(&self, key: u64, at: Area) {
+    /// it as RGBA. Returns whether it was sent.
+    fn snapshot(&self, key: u64, at: Area) -> bool {
         let Some(e) = self.embedded.get(&key) else {
-            return;
+            return false;
         };
         match self.read_window(e.window, at.width, at.height) {
-            Ok(rgba) => self.emit(HostEvent::Snapshot {
-                key,
-                x: at.x,
-                y: at.y,
-                width: at.width,
-                height: at.height,
-                rgba,
-            }),
-            Err(err) => log::debug!("no editor snapshot: {err:#}"),
+            Ok(rgba) => {
+                self.emit(HostEvent::Snapshot {
+                    key,
+                    x: at.x,
+                    y: at.y,
+                    width: at.width,
+                    height: at.height,
+                    rgba,
+                });
+                true
+            }
+            Err(err) => {
+                log::debug!("no editor snapshot: {err:#}");
+                false
+            }
         }
     }
 
@@ -1816,6 +1853,7 @@ impl Embedder {
                             if blank {
                                 self.blank_while_resizing(window);
                             }
+                            self.embedded.get_mut(&k).unwrap().snapped = None;
                             self.emit(HostEvent::SnapshotStale { key: k });
                             self.place(k);
                         } else if let Some((x, y)) = e.offset() {

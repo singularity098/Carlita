@@ -2607,6 +2607,14 @@ impl App {
                     self.fit_window_to_editor(width, height);
                 }
             }
+            HostEvent::SnapshotMoved { key, x, y } => {
+                if self.editor.as_ref().is_some_and(|ed| ed.slot.0 == key) {
+                    let ui = self.ui();
+                    let scale = ui.window().scale_factor();
+                    ui.set_snapshot_x(x as f32 / scale);
+                    ui.set_snapshot_y(y as f32 / scale);
+                }
+            }
             HostEvent::SnapshotStale { key } => {
                 if self.editor.as_ref().is_some_and(|ed| ed.slot.0 == key) {
                     // Keep its size, so the plugin's name is not shown
