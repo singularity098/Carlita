@@ -168,6 +168,15 @@ pub enum HostEvent {
         height: u32,
         rgba: Vec<u8>,
     },
+    /// The editor changed its own size (a plugin's resize corner, dragged,
+    /// or its own size menu) and has kept it for a moment: the main window
+    /// may follow, so the area fits it again. `width` and `height` are in
+    /// physical pixels.
+    Resized {
+        key: u64,
+        width: u32,
+        height: u32,
+    },
     /// The editor changed size, so its last snapshot no longer matches it:
     /// stop drawing it (show the flat background) until there is a new one.
     SnapshotStale {
@@ -309,6 +318,9 @@ struct Embedded {
     /// Where on screen a Wine window in the editor was last told it is
     /// (see `tell_wine_positions`).
     wine_told: Option<(Window, i32, i32)>,
+    /// When to tell the UI the editor changed its own size (see
+    /// `HostEvent::Resized`): once it has kept it for `RESIZE_SETTLE`.
+    resized_due: Option<Instant>,
 }
 
 impl Embedded {
@@ -453,6 +465,18 @@ impl Embedder {
                 self.last_position_check = Instant::now();
                 self.tell_wine_positions(due);
                 let _ = self.conn.flush();
+            }
+            let due: Vec<(u64, u32, u32)> = self
+                .embedded
+                .iter_mut()
+                .filter(|(_, e)| e.resized_due.is_some_and(|t| Instant::now() >= t))
+                .map(|(k, e)| {
+                    e.resized_due = None;
+                    (*k, e.width, e.height)
+                })
+                .collect();
+            for (key, width, height) in due {
+                self.emit(HostEvent::Resized { key, width, height });
             }
             if self.fit_due.is_some_and(|t| Instant::now() >= t) {
                 self.fit_due = None;
@@ -883,6 +907,7 @@ impl Embedder {
                 content_due: Some(Instant::now() + RESIZE_SETTLE),
                 no_fit: false,
                 wine_told: None,
+                resized_due: None,
             },
         );
         // Moves of the main window (see `tell_wine_positions`). The window
@@ -1749,6 +1774,9 @@ impl Embedder {
                                         keep.1
                                     );
                                     e.pinned = true;
+                                    // Its first flips looked like its own
+                                    // resizes: the window does not follow.
+                                    e.resized_due = None;
                                     e.answered = Some((other, keep));
                                     e.own_sizes.clear();
                                     if keep != size {
@@ -1765,6 +1793,12 @@ impl Embedder {
                                             && !e.pinned =>
                                         {
                                             self.fit_due = Some(Instant::now() + RESIZE_SETTLE);
+                                        }
+                                        // A size it took by itself (Kaia's
+                                        // resize corner, dragged): the main
+                                        // window follows once it settles.
+                                        _ if !e.pinned => {
+                                            e.resized_due = Some(Instant::now() + RESIZE_SETTLE);
                                         }
                                         _ => {}
                                     }

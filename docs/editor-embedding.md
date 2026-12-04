@@ -79,6 +79,13 @@ off-screen with XComposite and forwarded synthetic input) was dropped
    the timing happened to break the loop. The AppImage's Carla is patched
    to resize the plugin's window along with its own and to call `onSize`
    (`vst3-ui-size.patch`).
+   An editor that changes its own size later (Kaia's resize corner,
+   dragged, or a plugin's own size menu) is reported to the UI
+   (`HostEvent::Resized`) once it has kept its size for 300 ms, and a
+   window that is neither maximized nor fullscreen grows or shrinks by as
+   much, so the area fits the editor again (the area then fits the editor
+   as usual, which changes nothing when the window got the size it asked
+   for). Sizes Carlita gave it, and sizes it flips between, do not count.
 5. The editor draws itself and gets real pointer and touch input from the X
    server, so it works with every toolkit (Wine and yabridge included).
    Wine works out where a click lands from where it believes its window is

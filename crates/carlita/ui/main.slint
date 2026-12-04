@@ -346,10 +346,34 @@ export component MainWindow inherits Window {
     property <length> uncovered-bottom: min(editor-area.y + editor-area.height,
         root.toast != "" ? toast-box.y : root.height,
         bottom-strip.hovered ? bottom-strip.y + bottom-strip.height - bottom-strip.tab-height : root.height);
-    out property <length> uncovered-x: root.uncovered-left;
-    out property <length> uncovered-y: root.uncovered-top;
-    out property <length> uncovered-width: root.editor-hidden ? 0 : max(0, root.uncovered-right - root.uncovered-left);
-    out property <length> uncovered-height: root.editor-hidden ? 0 : max(0, root.uncovered-bottom - root.uncovered-top);
+    // A hover tip that reaches over the editor (a tab's, under the track
+    // bar): the editor is cut back from the side that keeps the most of it,
+    // and its snapshot shows under the tip.
+    property <length> tip-left: tips.box-x;
+    property <length> tip-right: tips.box-x + tips.box-width;
+    property <length> tip-top: tips.box-y;
+    property <length> tip-bottom: tips.box-y + tips.box-height;
+    property <bool> tip-over: tips.box-visible
+        && root.tip-left < root.uncovered-right && root.tip-right > root.uncovered-left
+        && root.tip-top < root.uncovered-bottom && root.tip-bottom > root.uncovered-top;
+    property <float> keep-below: (root.uncovered-bottom - root.tip-bottom) / 1px;
+    property <float> keep-above: (root.tip-top - root.uncovered-top) / 1px;
+    property <float> keep-right: (root.uncovered-right - root.tip-right) / 1px
+        * (root.uncovered-bottom - root.uncovered-top) / max(1px, root.uncovered-right - root.uncovered-left);
+    property <float> keep-left: (root.tip-left - root.uncovered-left) / 1px
+        * (root.uncovered-bottom - root.uncovered-top) / max(1px, root.uncovered-right - root.uncovered-left);
+    property <string> tip-cut: !root.tip-over ? ""
+        : root.keep-below >= max(root.keep-above, root.keep-right, root.keep-left) ? "top"
+        : root.keep-above >= max(root.keep-right, root.keep-left) ? "bottom"
+        : root.keep-right >= root.keep-left ? "left" : "right";
+    property <length> cut-left: root.tip-cut == "left" ? root.tip-right : root.uncovered-left;
+    property <length> cut-right: root.tip-cut == "right" ? root.tip-left : root.uncovered-right;
+    property <length> cut-top: root.tip-cut == "top" ? root.tip-bottom : root.uncovered-top;
+    property <length> cut-bottom: root.tip-cut == "bottom" ? root.tip-top : root.uncovered-bottom;
+    out property <length> uncovered-x: root.cut-left;
+    out property <length> uncovered-y: root.cut-top;
+    out property <length> uncovered-width: root.editor-hidden ? 0 : max(0, root.cut-right - root.cut-left);
+    out property <length> uncovered-height: root.editor-hidden ? 0 : max(0, root.cut-bottom - root.cut-top);
     // Where the edge strips are, for the input-only windows the editor host
     // puts over the editor: the side strips run from `edge-top` to
     // `edge-bottom`, the top strip is there in fullscreen (`edge-top-strip`)
@@ -1136,7 +1160,7 @@ export component MainWindow inherits Window {
     }
 
     // Hover help, over everything else (it takes no input).
-    TooltipLayer {
+    tips := TooltipLayer {
         x: 0;
         y: 0;
         width: root.width;

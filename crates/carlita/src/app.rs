@@ -2434,6 +2434,44 @@ impl App {
         }
     }
 
+    /// An editor changed its own size (dragged by its own resize corner):
+    /// the window grows or shrinks by as much, so the main area fits the
+    /// editor again rather than leaving it small in a large window (or cut
+    /// off in a small one). A fullscreen or maximized window keeps its size.
+    fn fit_window_to_editor(&mut self, width: u32, height: u32) {
+        let Some((area, _)) = self.editor_area else {
+            return;
+        };
+        if area.is_empty() || (area.width, area.height) == (width, height) {
+            return;
+        }
+        let ui = self.ui();
+        let w = ui.window();
+        if self.settings.display.fullscreen
+            || w.is_fullscreen()
+            || w.is_maximized()
+            || w.is_minimized()
+            || self.window_maximized()
+        {
+            return;
+        }
+        let size = w.size();
+        let grow =
+            |now: u32, from: u32, to: u32| (now as i64 + to as i64 - from as i64).max(1) as u32;
+        let new = slint::PhysicalSize::new(
+            grow(size.width, area.width, width),
+            grow(size.height, area.height, height),
+        );
+        log::debug!(
+            "editor resized itself to {width}x{height}; window {}x{} -> {}x{}",
+            size.width,
+            size.height,
+            new.width,
+            new.height
+        );
+        w.set_size(new);
+    }
+
     /// Tells the editor host where the edge strips are (see
     /// `HostCommand::SetEdges`), so they work over an editor too.
     fn place_edges(&mut self) {
@@ -2562,6 +2600,11 @@ impl App {
                     ui.set_snapshot_y(y as f32 / scale);
                     ui.set_snapshot_width(width as f32 / scale);
                     ui.set_snapshot_height(height as f32 / scale);
+                }
+            }
+            HostEvent::Resized { key, width, height } => {
+                if self.editor.as_ref().is_some_and(|ed| ed.slot.0 == key) {
+                    self.fit_window_to_editor(width, height);
                 }
             }
             HostEvent::SnapshotStale { key } => {

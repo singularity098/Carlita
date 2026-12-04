@@ -61,11 +61,18 @@ export component Tip {
     }
 }
 
-// Draws the tip asked for, after the mouse has rested a moment.
+// Draws the tip asked for, after the mouse has rested a moment. A plugin
+// editor is a window of its own that covers anything drawn here, so the
+// window reads where the tip is (`box-*`) and cuts the editor back from it.
 export component TooltipLayer inherits Rectangle {
     property <string> text: Tips.text;
     property <int> serial: Tips.serial;
     property <bool> shown: false;
+    out property <bool> box-visible: root.shown && root.text != "";
+    out property <length> box-x: tip.x;
+    out property <length> box-y: tip.y;
+    out property <length> box-width: tip.width;
+    out property <length> box-height: tip.height;
     changed serial => { root.shown = false; }
     changed text => {
         if root.text == "" { root.shown = false; }
@@ -83,9 +90,10 @@ export component TooltipLayer inherits Rectangle {
         triggered => { Tips.hide(); }
     }
 
-    if root.shown && root.text != "": Rectangle {
+    tip := Rectangle {
         property <length> margin: 8px;
         property <length> gap: 6px;
+        visible: root.box-visible;
         width: min(380px, label.preferred-width + 24px, root.width - 2 * self.margin);
         height: label.preferred-height + 14px;
         // Centred under the control, inside the window; above it when there

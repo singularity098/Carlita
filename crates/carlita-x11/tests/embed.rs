@@ -1032,3 +1032,61 @@ fn editors_that_keep_their_shape_settle_at_once() {
         drop(carla);
     }
 }
+
+#[test]
+fn editors_that_resize_themselves_are_reported() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("no DISPLAY; skipping");
+        return;
+    }
+    let _x = X_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let main = window(&conn, root, 800, 600, b"carlita-test-main-7");
+    conn.map_window(main).unwrap();
+    let editor = window(&conn, root, 300, 200, b"carlita-editor-80");
+    conn.map_window(editor).unwrap();
+    conn.flush().unwrap();
+
+    let host = EditorHost::spawn();
+    let area = Area {
+        x: 20,
+        y: 50,
+        width: 760,
+        height: 500,
+    };
+    host.send(HostCommand::SetArea {
+        area,
+        uncovered: area,
+    });
+    host.send(HostCommand::Attach {
+        key: 80,
+        title: "carlita-editor-80".into(),
+        parent: main,
+        resizable: false,
+        slow: false,
+    });
+    wait(&host, |e| {
+        matches!(e, HostEvent::Attached { key: 80, .. }).then_some(())
+    });
+    // Past the settling time after embedding, the plugin resizes its own
+    // window (a resize corner, dragged, in steps): reported once it keeps
+    // its size.
+    std::thread::sleep(Duration::from_millis(2300));
+    for (w, h) in [(350, 230), (420, 260), (500, 300)] {
+        conn.configure_window(editor, &ConfigureWindowAux::new().width(w).height(h))
+            .unwrap();
+        conn.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let started = Instant::now();
+    let size = wait(&host, |e| match e {
+        HostEvent::Resized { key, width, height } => Some((key, width, height)),
+        _ => None,
+    });
+    assert_eq!(size, (80, 500, 300));
+    assert!(started.elapsed() >= Duration::from_millis(200));
+
+    host.send(HostCommand::Detach { key: 80 });
+    until(|| parent_of(&conn, editor) == root);
+}

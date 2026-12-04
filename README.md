@@ -49,7 +49,9 @@ touchscreen.
   (above) lists the presets: tap one to load it. Presets can be hidden from
   the list (Show hidden presets brings them back).
 * The selected plugin's editor is shown inside Carlita's window, in the main
-  area (editors that can resize fill it). Display options draw editors larger
+  area (editors that can resize fill it, and when an editor is resized by
+  its own resize corner, a window that is not maximized or fullscreen
+  grows or shrinks to fit it). Display options draw editors larger
   for touch (the plugin editor size), and a plugin with no editor of its own
   gets sliders and switches for its parameters.
 * Old plugins whose editors are small and cannot be scaled can run on a
