@@ -1771,8 +1771,17 @@ impl Embedder {
                                 }
                             }
                             e.content_due = Some(Instant::now() + RESIZE_SETTLE);
+                            // Blanked only for a size Carlita gave it, which
+                            // the plugin has yet to catch up with. A plugin
+                            // that resizes itself (Kaia's resize corner,
+                            // dragged) already draws at its new size, and
+                            // blanking its window at each step of the drag
+                            // made it flash grey.
+                            let blank = own || e.fit.is_some();
                             let window = e.window;
-                            self.blank_while_resizing(window);
+                            if blank {
+                                self.blank_while_resizing(window);
+                            }
                             self.emit(HostEvent::SnapshotStale { key: k });
                             self.place(k);
                         } else if let Some((x, y)) = e.offset() {
