@@ -429,17 +429,18 @@ impl App {
         if let (Some(x), Some(y)) = (d.window_x, d.window_y) {
             ui.window().set_position(slint::PhysicalPosition::new(x, y));
         }
-        if !d.fullscreen {
+        let max_fs = d.fullscreen && d.fullscreen_maximized;
+        if !d.fullscreen || max_fs {
             ui.window().set_size(slint::LogicalSize::new(
                 d.window_width as f32,
                 d.window_height as f32,
             ));
-            if d.maximized {
+            if d.maximized || max_fs {
                 ui.window().set_maximized(true);
                 ui.set_window_maximized(true);
             }
         }
-        ui.window().set_fullscreen(d.fullscreen);
+        ui.window().set_fullscreen(d.fullscreen && !max_fs);
         ui.set_side_touch_width(d.side_swipe_width as f32);
         apply_theme(ui, &d.theme);
         ui.set_browser_formats(strings(PluginFormat::ALL.iter().map(|f| f.label())));
@@ -450,6 +451,7 @@ impl App {
         let o = ui.global::<Options>();
         o.set_version(ss(env!("CARGO_PKG_VERSION")));
         o.set_fullscreen(d.fullscreen);
+        o.set_fullscreen_maximized(d.fullscreen_maximized);
         o.set_editor_zooms(strings(
             DisplaySettings::EDITOR_ZOOMS
                 .iter()
@@ -1073,6 +1075,8 @@ impl App {
 
         // ---- options: display
         on!(o, on_set_fullscreen, |a, v: bool| a.set_fullscreen(v));
+        on!(o, on_set_fullscreen_maximized, |a, v: bool| a
+            .set_fullscreen_maximized(v));
         on!(o, on_set_theme, |a, name: SharedString| {
             a.settings.display.theme = apply_theme(&a.ui(), &name);
             a.save_settings();
@@ -3343,11 +3347,18 @@ impl App {
         }));
     }
 
+    /// Enters or leaves fullscreen: the window manager's fullscreen, or a
+    /// maximized window when `fullscreen_maximized` is set.
     fn set_fullscreen(&mut self, fs: bool) {
         let ui = self.ui();
         if !fs {
+            let d = self.settings.display.clone();
             ui.window().set_fullscreen(false);
-            let d = &self.settings.display;
+            if !d.maximized {
+                // Also undoes the maximizing that stood for fullscreen.
+                ui.window().set_maximized(false);
+                ui.set_window_maximized(false);
+            }
             ui.window().set_size(slint::LogicalSize::new(
                 d.window_width as f32,
                 d.window_height as f32,
@@ -3361,10 +3372,40 @@ impl App {
             }
         } else {
             self.note_window_state();
-            ui.window().set_fullscreen(true);
+            if self.settings.display.fullscreen_maximized {
+                ui.window().set_maximized(true);
+                ui.set_window_maximized(true);
+            } else {
+                ui.window().set_fullscreen(true);
+            }
         }
         self.settings.display.fullscreen = fs;
         ui.global::<Options>().set_fullscreen(fs);
+        self.save_settings();
+    }
+
+    /// Picks how fullscreen fills the screen (see
+    /// `DisplaySettings::fullscreen_maximized`), switching over at once
+    /// while fullscreen.
+    fn set_fullscreen_maximized(&mut self, v: bool) {
+        if self.settings.display.fullscreen_maximized == v {
+            return;
+        }
+        self.settings.display.fullscreen_maximized = v;
+        let ui = self.ui();
+        if self.settings.display.fullscreen {
+            if v {
+                ui.window().set_fullscreen(false);
+                ui.window().set_maximized(true);
+                ui.set_window_maximized(true);
+            } else {
+                if !self.settings.display.maximized {
+                    ui.window().set_maximized(false);
+                }
+                ui.window().set_fullscreen(true);
+            }
+        }
+        ui.global::<Options>().set_fullscreen_maximized(v);
         self.save_settings();
     }
 
@@ -3417,16 +3458,18 @@ impl App {
     /// window is on screen.
     fn restore_window(&mut self) {
         let d = self.settings.display.clone();
-        if !d.fullscreen {
+        let max_fs = d.fullscreen && d.fullscreen_maximized;
+        if !d.fullscreen || max_fs {
+            let maximize = d.maximized || max_fs;
             self.with_winit(|w| {
                 if let (Some(x), Some(y)) = (d.window_x, d.window_y) {
                     w.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
                 }
-                if d.maximized && !w.is_maximized() {
+                if maximize && !w.is_maximized() {
                     w.set_maximized(true);
                 }
             });
-            if d.maximized {
+            if maximize {
                 self.ui().set_window_maximized(true);
             }
         }

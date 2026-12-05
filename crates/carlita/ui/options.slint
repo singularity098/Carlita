@@ -137,6 +137,9 @@ export global Options {
     in property <float> brightness;
     in property <string> selected-plugin;
     callback set-fullscreen(bool);
+    // Fullscreen as a maximized window instead of the window manager's.
+    in property <bool> fullscreen-maximized;
+    callback set-fullscreen-maximized(bool);
     // Picks a theme by name (Theme.names).
     callback set-theme(string);
     callback set-brightness(float);
@@ -680,6 +683,15 @@ component DisplayPage inherits VerticalLayout {
             tip: "Fill the whole screen; the track bar then slides down from the top edge";
             checked: Options.fullscreen;
             toggled(v) => { Options.set-fullscreen(v); }
+        }
+    }
+    SettingRow {
+        label: "Fullscreen as maximized window";
+        detail: "Smoother pointer on some desktops; hide the taskbar to cover it";
+        Toggle {
+            tip: "Fullscreen maximizes the window instead of using the window manager's fullscreen";
+            checked: Options.fullscreen-maximized;
+            toggled(v) => { Options.set-fullscreen-maximized(v); }
         }
     }
     SectionTitle { text: "EDGE SWIPE AREA"; }

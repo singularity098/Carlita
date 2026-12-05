@@ -158,7 +158,7 @@ installed.
 
 | Option | Effect |
 | --- | --- |
-| `--windowed` / `--fullscreen` | Override the saved window mode (F11 toggles it) |
+| `--windowed` / `--fullscreen` | Override the saved window mode (F11 toggles it; Display options can make fullscreen a maximized window instead of the window manager's fullscreen) |
 | `--kiosk` | Same as `--fullscreen`; used by the boot-to-app setup in `packaging/kiosk/` |
 | `--no-preset` | Do not load the default preset at startup (the start screen lists the presets instead) |
 | `--version` / `--help` | Print the version, or the options and environment variables |
@@ -167,7 +167,6 @@ installed.
 | `CARLITA_WAYLAND=1` | Open as a native Wayland window instead of through XWayland (plugin editors then open in windows of their own) |
 | `SLINT_BACKEND=winit-software` | Software rendering on machines without OpenGL |
 | `SLINT_BACKEND=winit-femtovg` | The lighter femtovg GPU renderer instead of the default Skia over OpenGL (rougher edges on curves) |
-| `CARLITA_LAZY_REDRAW=1` | Draw the window only when something on it changes, instead of on every display frame (less GPU work while idle, but sidebars may stutter on high-refresh displays) |
 
 Files are stored in `~/.config/carlita/settings.json`,
 `~/.local/share/carlita/presets/*.json` and `~/.cache/carlita/plugins.json`

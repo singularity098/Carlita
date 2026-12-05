@@ -56,6 +56,11 @@ impl Default for AudioSettings {
 #[serde(default)]
 pub struct DisplaySettings {
     pub fullscreen: bool,
+    /// Fullscreen is a maximized window (Carlita's window has no title bar
+    /// of its own) rather than the window manager's fullscreen. With the
+    /// desktop's panel hidden it covers the screen just the same, and some
+    /// compositors keep the pointer smoother over a maximized window.
+    pub fullscreen_maximized: bool,
     /// Size of the window when it is neither fullscreen nor maximized
     /// (logical pixels).
     pub window_width: u32,
@@ -111,6 +116,7 @@ impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
             fullscreen: true,
+            fullscreen_maximized: false,
             window_width: 1280,
             window_height: 800,
             window_x: None,

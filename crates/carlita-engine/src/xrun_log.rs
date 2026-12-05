@@ -217,7 +217,7 @@ fn system_text() -> String {
         }
     };
     format!(
-        "kernel {} ({preempt}), cmdline: {}, CPU governor {}, rtprio limit {}, memlock limit {}, redraw {}",
+        "kernel {} ({preempt}), cmdline: {}, CPU governor {}, rtprio limit {}, memlock limit {}",
         read("/proc/sys/kernel/osrelease"),
         if flags.is_empty() {
             "nothing audio-related".to_string()
@@ -227,11 +227,6 @@ fn system_text() -> String {
         if governor.is_empty() { "?" } else { &governor },
         limit(libc::RLIMIT_RTPRIO),
         limit(libc::RLIMIT_MEMLOCK),
-        if std::env::var_os("CARLITA_LAZY_REDRAW").is_some() {
-            "on demand (CARLITA_LAZY_REDRAW)"
-        } else {
-            "every frame"
-        },
     )
 }
 
