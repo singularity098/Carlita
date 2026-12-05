@@ -1019,6 +1019,18 @@ impl Engine {
                 None,
             );
         }
+        // Before the load: a plugin that crashes while it loads in Carlita's
+        // process takes this log with it, so this line says where it ran.
+        log::info!(
+            "loading {} ({}) in {}",
+            load.name,
+            p.filename,
+            if isolate {
+                "its own process"
+            } else {
+                "Carlita's process"
+            }
+        );
         let result = self.host.add_plugin(
             carla::binary_type(p.arch),
             carla::plugin_type(p.format),

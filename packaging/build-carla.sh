@@ -11,7 +11,8 @@
 #   CARLA_REF        commit to build (default: the pinned one below)
 #   CARLA_BUILD_DIR  where to build and install (default: target/carla)
 #
-# A finished build is reused while the commit and patches are unchanged.
+# A finished build is reused while the commit, patches and options are
+# unchanged.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,7 +22,15 @@ PATCHES="$ROOT/packaging/appimage/carla-patches"
 SRC="$DIR/src"
 PREFIX="$DIR/install/usr"
 
-STAMP="$REF $(cat "$PATCHES"/*.patch | sha256sum | cut -d' ' -f1)"
+# Without Ableton Link (hylia): Carlita does not use it, and it builds the
+# asio library into libcarla_standalone2.so with asio's shared state (service
+# ids, the per-thread call stack, the system context) exported. yabridge has
+# its own, different asio; once Carla's library is loaded, the dynamic linker
+# binds yabridge's asio to Carla's copy, and some plugins then crash Carlita
+# while they load (Neural DSP Archetype Gojira, through yabridge's VST3).
+OPTIONS="HAVE_HYLIA=false"
+
+STAMP="$REF $OPTIONS $(cat "$PATCHES"/*.patch | sha256sum | cut -d' ' -f1)"
 if [ -x "$PREFIX/lib/carla/carla-discovery-native" ] \
     && [ "$(cat "$DIR/stamp" 2>/dev/null)" = "$STAMP" ]; then
     echo "$PREFIX"
@@ -37,8 +46,8 @@ fi
     for patch in "$PATCHES"/*.patch; do
         git -C "$SRC" apply "$patch"
     done
-    make -C "$SRC" -j"$(nproc)"
-    make -C "$SRC" install PREFIX=/usr DESTDIR="$DIR/install"
+    make -C "$SRC" -j"$(nproc)" $OPTIONS
+    make -C "$SRC" install $OPTIONS PREFIX=/usr DESTDIR="$DIR/install"
     echo "$STAMP" >"$DIR/stamp"
 } >&2
 
