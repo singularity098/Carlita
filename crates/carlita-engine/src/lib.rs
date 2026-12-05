@@ -12,8 +12,11 @@
 
 mod carla;
 pub mod hidden;
+mod jack_side;
 mod thread;
 mod types;
+mod xrun_log;
 
-pub use thread::EngineHandle;
+pub use jack_side::METER_CLIENT;
+pub use thread::{EngineHandle, RECORD_TRACKS_SINGLE_CLIENT};
 pub use types::*;

@@ -1,4 +1,4 @@
-# Patches to Carla's plugin bridge
+# Patches to Carla
 
 `packaging/build-carla.sh` applies these to the Carla it builds. When
 `build-appimage.sh` bundles a Carla from `CARLA_PREFIX` instead, it
@@ -34,3 +34,11 @@ rebuilds `carla-bridge-native` from that Carla version with these patches.
   while. The patched Carla resizes the plugin's window along with its own,
   remembers the size, and calls `onSize` with the size the editor took, as
   the VST3 SDK says a host does.
+- `jack-patchbay-ports.patch`: in patchbay mode, Carla's JACK client has
+  two audio inputs and two outputs, so a single client could not take every
+  input of an interface (Carlita's *One JACK client* mode). The patched
+  Carla registers as many as `CARLA_JACK_PATCHBAY_INS` and
+  `CARLA_JACK_PATCHBAY_OUTS` say (up to 64 each; 2 when unset), and its
+  internal graph gets as many. Carlita sets them while the engine starts.
+  This is the engine library, so it only holds for the Carla that
+  `build-carla.sh` builds, not for one from `CARLA_PREFIX`.

@@ -16,6 +16,11 @@ pub struct PluginCatalog {
     /// it is in.
     #[serde(default)]
     pub headless: std::collections::BTreeMap<String, u32>,
+    /// Plugins (by key) that run in their own process (true) or in
+    /// Carlita's (false) whatever Audio options say about isolating
+    /// plugins.
+    #[serde(default)]
+    pub isolate: std::collections::BTreeMap<String, bool>,
     /// Unix time of the last completed scan.
     #[serde(default)]
     pub scanned_at: u64,
@@ -89,6 +94,23 @@ impl PluginCatalog {
             }
             None => {
                 self.headless.remove(&p.key());
+            }
+        }
+    }
+
+    /// Whether the plugin runs in its own process (Some(true)), in
+    /// Carlita's (Some(false)), or as Audio options say (None).
+    pub fn isolate(&self, p: &PluginDescriptor) -> Option<bool> {
+        self.isolate.get(&p.key()).copied()
+    }
+
+    pub fn set_isolate(&mut self, p: &PluginDescriptor, isolate: Option<bool>) {
+        match isolate {
+            Some(v) => {
+                self.isolate.insert(p.key(), v);
+            }
+            None => {
+                self.isolate.remove(&p.key());
             }
         }
     }

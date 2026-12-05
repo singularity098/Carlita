@@ -38,9 +38,13 @@
   The options set how many inputs the interface really has (*Input
   channels*, "All" by default), so tracks are not offered every port the
   audio system reports. While a track's input page is open, the engine
-  meters each offered input on its own (`Command::ProbeInputs`, probe buses
-  `Carlita.probe-<n>` with two inputs each) and the page lights the inputs
-  that hear something, so playing shows where an instrument comes in.
+  meters each offered input on its own (`Command::ProbeInputs`) and the
+  page lights the inputs that hear something, so playing shows where an
+  instrument comes in. Under JACK, the inputs are metered by Carlita's own
+  JACK client, `Carlita.meters` (`jack_side.rs`), with an input port per
+  hardware input, hanging off the hardware; a track's input level is the
+  level of the inputs it takes. With other drivers, the probe buses
+  `Carlita.probe-<n>` (two inputs each) and a bus per track do it.
   The MIDI devices light up the same way while they send something (notes,
   controls; not clock or active sensing). Carlita listens to every ALSA
   sequencer port itself while the page is open (`src/midi_in.rs`, the
@@ -48,14 +52,27 @@
   device by the port's name, which PipeWire and a2j name the JACK port
   after (`midi_port_matches` in `src/app.rs`).
 * **Wiring.** Under JACK (and PipeWire), Carla runs in *multiple clients*
-  mode: every plugin and bus is a JACK client of its own, named
-  `Carlita.<slot> <plugin>` (`Carlita.track-<id>`, `Carlita.in-<id>`,
-  `Carlita.out` for buses), and the rig is wired in the JACK graph, from the
-  hardware ports straight to each track's first plugins. Carla's single
-  client has only two audio inputs and one MIDI input that merges every
-  device, so it cannot give each track its own. With other drivers (ALSA),
-  Carla runs in *patchbay* mode and the rig is wired in its internal graph,
-  whose inputs are the device's channels; MIDI devices are merged there.
+  mode by default: every plugin and bus is a JACK client of its own, named
+  `Carlita.<slot> <plugin>` (`Carlita.track-<id>`, `Carlita.out` for
+  buses), and the rig is wired in the JACK graph, from the hardware ports
+  straight to each track's first plugins. Each track can take its own MIDI
+  devices. But every client is a thread the audio server wakes in turn each
+  cycle, and each wake-up can come late, so at small buffers this is less
+  steady than one client running the whole rig, as a DAW does.
+  With *One JACK client* (Audio options, `single_client`), Carla runs in
+  *patchbay* mode as a single JACK client, `Carlita`, and the rig is wired
+  in its internal graph, as with other drivers. Carla's own client has two
+  audio inputs; the patched Carla (`jack-patchbay-ports.patch`) takes the
+  number of inputs and outputs from `CARLA_JACK_PATCHBAY_INS` / `_OUTS`, and
+  Carlita asks for one input per hardware input and 2 + 2 × 16 outputs: the
+  rig's two, and two per track for the stem recorder (the first 16 tracks
+  can be recorded). `Carlita.meters` wires that client to the hardware, the
+  MIDI devices (merged into Carla's one MIDI input, so every track hears
+  every device) and the recorder, by port name. With a Carla without the
+  patch, tracks can only take the first two inputs (logged).
+  With other drivers (ALSA), Carla runs in *patchbay* mode and the rig is
+  wired in its internal graph, whose inputs are the device's channels; MIDI
+  devices are merged there.
   Either way, the UI sends the rig's layout (`Command::SetLayout`) and
   `rig::route` turns it into links between nodes. The engine resolves each
   node to ports and changes only the connections that differ, making new
@@ -68,7 +85,8 @@
 * **Buses.** The engine adds Carla's internal `audiogain_s` as an output bus
   and two buses per track: one at its end, which carries the track volume
   (the gain parameter), mute (the bus is disconnected from the output) and
-  the track's level, and one that only meters the inputs the track takes.
+  the track's level, and, without JACK, one that only meters the inputs the
+  track takes.
   The output bus feeds the first two hardware outputs.
 * **Two graphs.** Carla reports either its internal graph or the JACK graph
   through the same callbacks. The engine puts a marker into the callback
@@ -79,12 +97,24 @@
 * **Bypass.** Plugins that can mix dry and wet are set fully dry, so audio
   passes straight through. Plugins that cannot (synths, mono→stereo) are
   deactivated and routed around.
-* **Crash isolation.** With *Isolate plugins* on (the default), every plugin
-  runs in a Carla bridge process. When a bridge crashes or hangs, the slot is
+* **Crash isolation.** With *Isolate plugins* on, every plugin runs in a
+  Carla bridge process. That costs time every cycle (each buffer goes to the
+  bridge and back), so it is off by default, and a plugin can be set to run
+  in its own process or in Carlita's whatever the setting says (Audio
+  options, *Selected plugin runs in*; kept per plugin in the plugin
+  catalog, like the hidden display). When a bridge crashes or hangs, the slot is
   replaced in place by a unity-gain pass-through (`audiogain_s`), which is
   wired where the plugin was, so the rest of the rig keeps sounding. The slot shows
   "Crashed – tap to reload", and reloading restores its last known state.
   Plugins that fail to load get the same placeholder.
+* **Xrun log.** The engine notes each command it gets, and the UI notes
+  what the user does that the engine does not see (sidebars sliding,
+  options pages), in `Command::Note`. When the xrun count goes up, a line
+  goes into `xruns.log` in the cache folder (`~/.cache/carlita`) with the
+  time, the DSP load, how the engine runs and what happened in the three
+  seconds before. Each engine start writes the kernel and its real-time
+  options, the CPU governor, the real-time limits and, a few seconds in,
+  which of Carlita's threads run at real-time priority (`xrun_log.rs`).
 * **Presets** are JSON files that contain the whole rig, each plugin's
   Carla state (`.carxs` XML from `carla_save_plugin_state`), per-plugin
   and MIDI-learn mappings, and which plugin was shown (`selected`, plus

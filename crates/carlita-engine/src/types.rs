@@ -13,8 +13,13 @@ pub struct EngineConfig {
     pub device: String,
     pub sample_rate: u32,
     pub buffer_size: u32,
-    /// Run plugins in separate bridge processes (crash isolation).
+    /// Run plugins in separate bridge processes (crash isolation), unless
+    /// a plugin says otherwise ([`PluginLoad::isolate`]).
     pub isolate_plugins: bool,
+    /// Under JACK, run Carla as one JACK client that wires the rig in its
+    /// own graph, instead of a client per plugin. Fewer threads to wake
+    /// every cycle; MIDI devices then reach every track.
+    pub single_client: bool,
     /// JACK client whose outputs are the hardware inputs tracks pick from
     /// ("" = physical "system").
     pub input_client: String,
@@ -26,6 +31,9 @@ pub struct EngineConfig {
     /// The scale Carlita draws at (the desktop's), passed to plugin editors
     /// so they draw at the same size.
     pub ui_scale: f32,
+    /// Where to log each xrun with what happened just before (None: not
+    /// logged).
+    pub xrun_log: Option<std::path::PathBuf>,
 }
 
 impl Default for EngineConfig {
@@ -36,11 +44,13 @@ impl Default for EngineConfig {
             sample_rate: 48_000,
             buffer_size: 128,
             isolate_plugins: true,
+            single_client: false,
             input_client: String::new(),
             output_client: String::new(),
             auto_connect: true,
             client_name: "Carlita".into(),
             ui_scale: 1.0,
+            xrun_log: None,
         }
     }
 }
@@ -57,6 +67,9 @@ pub struct PluginLoad {
     /// Run the plugin (in a bridge) on a hidden X display of its own, for
     /// old editors that cannot be scaled (see `hidden`).
     pub headless: bool,
+    /// Run this plugin in its own process (true) or in Carlita's (false),
+    /// whatever [`EngineConfig::isolate_plugins`] says; None follows it.
+    pub isolate: Option<bool>,
 }
 
 /// Requests sent to the engine thread.
@@ -97,6 +110,8 @@ pub enum Command {
     RestartPlugin {
         slot: SlotId,
         headless: bool,
+        /// See [`PluginLoad::isolate`].
+        isolate: Option<bool>,
     },
     /// Snapshot every plugin's state (for saving a preset).
     CaptureStates {
@@ -146,6 +161,8 @@ pub enum Command {
     /// How often to send [`Event::Meters`]: the display's frame time, so
     /// meters move at the display's rate (clamped to 4..=50 ms).
     SetMeterInterval(std::time::Duration),
+    /// Something the user did, for the xrun log (`EngineConfig::xrun_log`).
+    Note(String),
     /// The JACK client that records stems (JACK only), or None. Its input
     /// ports named by [`recorder_port`] are wired to each track's output
     /// and to the hardware inputs the track takes.

@@ -64,6 +64,11 @@ impl AppPaths {
         self.cache_dir.join("plugins.json")
     }
 
+    /// Each xrun, with what happened just before it.
+    pub fn xrun_log_file(&self) -> PathBuf {
+        self.cache_dir.join("xruns.log")
+    }
+
     /// What the last plugin scan found, and why plugins failed.
     pub fn scan_log_file(&self) -> PathBuf {
         self.cache_dir.join("scan.log")

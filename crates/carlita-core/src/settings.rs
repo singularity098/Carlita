@@ -15,8 +15,15 @@ pub struct AudioSettings {
     pub sample_rate: u32,
     pub buffer_size: u32,
     /// Run every plugin in its own bridge process so a crashing plugin cannot
-    /// take down the host or the audio of the rest of the chain.
+    /// take down the host or the audio of the rest of the chain. Each
+    /// buffer then goes to another process and back, once per plugin, which
+    /// costs time every cycle; plugins can each say otherwise (the plugin
+    /// catalog's `isolate`).
     pub isolate_plugins: bool,
+    /// Under JACK, run Carla as a single JACK client (the rig processed in
+    /// one callback, as in a DAW) instead of a client per plugin. Steadier at
+    /// small buffers; MIDI devices then reach every track.
+    pub single_client: bool,
     /// Automatically connect the chain to the system capture/playback ports.
     pub auto_connect: bool,
     /// JACK client feeding the chain ("" = the physical "system" ports).
@@ -35,7 +42,8 @@ impl Default for AudioSettings {
             device: String::new(),
             sample_rate: 48_000,
             buffer_size: 128,
-            isolate_plugins: true,
+            isolate_plugins: false,
+            single_client: false,
             auto_connect: true,
             input_client: String::new(),
             output_client: String::new(),

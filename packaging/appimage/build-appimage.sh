@@ -38,6 +38,8 @@ if [ -n "${CARLA_PREFIX:-}" ] && [ -z "${CARLITA_STOCK_BRIDGE:-}" ]; then
         rm -rf "$SRC"
         git clone --quiet --depth 1 --branch "v$CARLA_VERSION" https://github.com/falkTX/Carla.git "$SRC"
         for patch in "$ROOT"/packaging/appimage/carla-patches/*.patch; do
+            # The engine's JACK ports: not part of the bridge.
+            case "$patch" in *jack-patchbay-ports.patch) continue ;; esac
             git -C "$SRC" apply "$patch"
         done
         make -C "$SRC" -j"$(nproc)" bridges-plugin

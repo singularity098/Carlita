@@ -63,8 +63,13 @@ touchscreen.
   input channels, sample rate and buffer size, and shows DSP load, latency and
   xruns (with a reset).
 * A flat dark look and a choice of themes (Display options).
-* Each plugin can run in its own process (Audio options → Isolate plugins), so a crashing plugin is swapped for
-  a pass-through and the rest of the chain keeps playing.
+* Each plugin can run in its own process (Audio options → Isolate plugins,
+  or per plugin), so a crashing plugin is swapped for a pass-through and the
+  rest of the chain keeps playing.
+* Under JACK/PipeWire, **One JACK client** (Audio options) runs the whole rig
+  in one client, as a DAW does, which is steadier at small buffers (MIDI
+  devices then reach every track). Each xrun is logged with what happened
+  just before it in `~/.cache/carlita/xruns.log`.
 * Stem recording (under JACK/PipeWire): at the foot of the chain sidebar,
   open or name a project (projects go in `~/Music/Carlita` unless you pick
   another folder in options → Record), then record, pause, resume and stop

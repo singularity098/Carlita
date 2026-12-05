@@ -40,6 +40,10 @@ const ROW_PARALLEL: f32 = 52.0;
 const ROW_LANE: f32 = 40.0;
 const ROW_DRY: f32 = 48.0;
 const TOAST_TIMEOUT: Duration = Duration::from_secs(4);
+/// The choices for where the selected plugin runs (Audio options).
+const ISOLATE_DEFAULT: &str = "As set above";
+const ISOLATE_OWN: &str = "Own process";
+const ISOLATE_SHARED: &str = "Carlita's process";
 /// How long after the window first shows to put it back where it was saved
 /// (see `App::restore_window`): long enough for the window manager to have
 /// taken it on.
@@ -158,6 +162,8 @@ pub struct App {
     /// The chain sidebar was out at the last poll (its recording card lists
     /// the projects, read again each time it comes out).
     chain_open: bool,
+    /// Where the chain and options sidebars were at the last poll.
+    last_sides: (f32, f32),
     slots_model: Rc<VecModel<SlotItem>>,
     tracks_model: Rc<VecModel<TrackItem>>,
     meters: Meters,
@@ -255,6 +261,7 @@ fn load_of(s: &ChainSlot, catalog: &PluginCatalog) -> PluginLoad {
         bypassed: s.bypassed,
         state: s.state.clone(),
         headless: catalog.headless_zoom(&s.plugin).is_some(),
+        isolate: catalog.isolate(&s.plugin),
     }
 }
 
@@ -352,6 +359,7 @@ impl App {
             options_page: 0,
             last_sys_refresh: Instant::now(),
             chain_open: false,
+            last_sides: (0.0, 0.0),
             slots_model,
             tracks_model,
             meters: Meters::default(),
@@ -794,6 +802,7 @@ impl App {
         });
         on!(ui, on_options_page, |a, page: i32| {
             a.options_page = page;
+            a.engine.send(Command::Note(format!("options page {page}")));
             match page {
                 0 => a.engine.send(Command::QueryDrivers),
                 2 => a.refresh_midi_options(),
@@ -889,6 +898,18 @@ impl App {
         on!(o, on_set_isolate, |a, v: bool| {
             a.settings.audio.isolate_plugins = v;
             a.restart_engine();
+        });
+        on!(o, on_set_single_client, |a, v: bool| {
+            a.settings.audio.single_client = v;
+            a.restart_engine();
+        });
+        on!(o, on_set_plugin_isolate, |a, v: SharedString| {
+            let isolate = match v.as_str() {
+                ISOLATE_OWN => Some(true),
+                ISOLATE_SHARED => Some(false),
+                _ => None,
+            };
+            a.set_plugin_isolate(isolate);
         });
         on!(o, on_restart_engine, |a| a.restart_engine());
         on!(o, on_reset_xruns, |a| a.engine.send(Command::ClearXruns));
@@ -1212,6 +1233,12 @@ impl App {
             self.toast_at = None;
             self.ui().set_toast(ss(""));
         }
+        // Sidebars sliding, for the xrun log (the engine counts repeats).
+        let sides = (self.ui().get_left_pos(), self.ui().get_right_pos());
+        if sides != self.last_sides {
+            self.last_sides = sides;
+            self.engine.send(Command::Note("sidebar moving".into()));
+        }
         let chain_open = self.ui().get_left_pos() > 0.0;
         if chain_open && !self.chain_open {
             self.refresh_recording();
@@ -1289,6 +1316,7 @@ impl App {
             sample_rate: a.sample_rate,
             buffer_size: a.buffer_size,
             isolate_plugins: a.isolate_plugins,
+            single_client: a.single_client,
             input_client: a.input_client.clone(),
             output_client: a.output_client.clone(),
             auto_connect: a.auto_connect,
@@ -1296,6 +1324,7 @@ impl App {
             // The desktop's scale, times the editor size picked in Display
             // options.
             ui_scale: self.ui_scale * self.settings.display.editor_zoom_factor(),
+            xrun_log: Some(self.paths.xrun_log_file()),
         }
     }
 
@@ -2373,6 +2402,11 @@ impl App {
                 );
                 o.set_hidden_display(zoom.is_some());
                 o.set_hidden_zoom(ss(format!("{}%", zoom.unwrap_or(200))));
+                o.set_plugin_isolate(ss(match self.catalog.isolate(&s.plugin) {
+                    None => ISOLATE_DEFAULT,
+                    Some(true) => ISOLATE_OWN,
+                    Some(false) => ISOLATE_SHARED,
+                }));
             }
             None => {
                 o.set_selected_plugin(ss(""));
@@ -2716,6 +2750,7 @@ impl App {
                 self.engine.send(Command::RestartPlugin {
                     slot,
                     headless: zoom.is_some(),
+                    isolate: self.catalog.isolate(&desc),
                 });
             }
             self.selected = None;
@@ -2726,6 +2761,46 @@ impl App {
             let per_pixel = z as f32 / 100.0 / ui.window().scale_factor();
             ui.set_mirror_width(ui.get_mirror_pixels_x() as f32 * per_pixel);
             ui.set_mirror_height(ui.get_mirror_pixels_y() as f32 * per_pixel);
+        }
+        self.update_editor_ui();
+    }
+
+    /// Runs the selected plugin (every copy of it, in any preset) in its
+    /// own process, in Carlita's, or as Audio options say. Each copy starts
+    /// again, keeping its settings.
+    fn set_plugin_isolate(&mut self, isolate: Option<bool>) {
+        let Some(id) = self.selected else { return };
+        let Some(desc) = self.rig.get(id).map(|s| s.plugin.clone()) else {
+            return;
+        };
+        let was = self.catalog.isolate(&desc);
+        if was == isolate {
+            return;
+        }
+        let runs = |v: Option<bool>| v.unwrap_or(self.settings.audio.isolate_plugins);
+        let restart = runs(was) != runs(isolate);
+        self.catalog.set_isolate(&desc, isolate);
+        self.save_catalog();
+        if restart {
+            let headless = self.catalog.headless_zoom(&desc).is_some();
+            let copies: Vec<SlotId> = self
+                .rig
+                .slots()
+                .filter(|s| s.plugin.key() == desc.key())
+                .map(|s| s.id)
+                .collect();
+            let shown = self.selected;
+            self.hide_editor();
+            for slot in copies {
+                self.runtime.entry(slot).or_default().status = SlotStatus::Loading;
+                self.engine.send(Command::RestartPlugin {
+                    slot,
+                    headless,
+                    isolate,
+                });
+            }
+            self.selected = None;
+            self.select(shown);
         }
         self.update_editor_ui();
     }
@@ -3250,6 +3325,8 @@ impl App {
         o.set_sample_rate(ss(a.sample_rate.to_string()));
         o.set_buffer_size(ss(a.buffer_size.to_string()));
         o.set_isolate_plugins(a.isolate_plugins);
+        o.set_single_client(a.single_client);
+        o.set_xrun_log(ss(self.paths.xrun_log_file().display().to_string()));
         // "All", then every count up to the ports there are (and the one
         // picked, when the interface is not there now).
         let most = self
@@ -3678,9 +3755,17 @@ impl App {
     /// What to record of each track.
     fn track_specs(&self) -> Vec<TrackSpec> {
         let dry = self.settings.recording.record_dry;
+        // With Carla as one JACK client, a track reaches the recorder
+        // through a pair of that client's outputs, and it has so many.
+        let most = if self.settings.audio.single_client {
+            carlita_engine::RECORD_TRACKS_SINGLE_CLIENT
+        } else {
+            usize::MAX
+        };
         self.rig
             .tracks
             .iter()
+            .take(most)
             .map(|t| TrackSpec {
                 id: t.id,
                 name: t.name.clone(),

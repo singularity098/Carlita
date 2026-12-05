@@ -1,0 +1,148 @@
+diff --git a/source/backend/engine/CarlaEngineJack.cpp b/source/backend/engine/CarlaEngineJack.cpp
+index e7e1dea..e31a05b 100644
+--- a/source/backend/engine/CarlaEngineJack.cpp
++++ b/source/backend/engine/CarlaEngineJack.cpp
+@@ -1401,6 +1401,9 @@ public:
+         pData->options.processMode = ENGINE_PROCESS_MODE_MULTIPLE_CLIENTS;
+ #else
+         carla_zeroPointers(fRackPorts, kRackPortCount);
++        carla_zeroPointers(fPatchbayAudioIns, kMaxPatchbayPorts);
++        carla_zeroPointers(fPatchbayAudioOuts, kMaxPatchbayPorts);
++        fPatchbayNumIns = fPatchbayNumOuts = 2;
+ #endif
+     }
+ 
+@@ -1577,10 +1580,32 @@ public:
+ 
+         if (opts.processMode == ENGINE_PROCESS_MODE_CONTINUOUS_RACK || opts.processMode == ENGINE_PROCESS_MODE_PATCHBAY)
+         {
+-            fRackPorts[kRackPortAudioIn1]  = jackbridge_port_register(fClient, "audio-in1",  JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
+-            fRackPorts[kRackPortAudioIn2]  = jackbridge_port_register(fClient, "audio-in2",  JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
+-            fRackPorts[kRackPortAudioOut1] = jackbridge_port_register(fClient, "audio-out1", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+-            fRackPorts[kRackPortAudioOut2] = jackbridge_port_register(fClient, "audio-out2", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
++            fPatchbayNumIns = fPatchbayNumOuts = 2;
++
++            if (opts.processMode == ENGINE_PROCESS_MODE_PATCHBAY)
++            {
++                fPatchbayNumIns  = patchbayPortsFromEnv("CARLA_JACK_PATCHBAY_INS");
++                fPatchbayNumOuts = patchbayPortsFromEnv("CARLA_JACK_PATCHBAY_OUTS");
++            }
++
++            char portName[32];
++
++            for (uint32_t i=0; i < fPatchbayNumIns; ++i)
++            {
++                std::snprintf(portName, sizeof(portName), "audio-in%u", i + 1);
++                fPatchbayAudioIns[i] = jackbridge_port_register(fClient, portName, JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
++            }
++
++            for (uint32_t i=0; i < fPatchbayNumOuts; ++i)
++            {
++                std::snprintf(portName, sizeof(portName), "audio-out%u", i + 1);
++                fPatchbayAudioOuts[i] = jackbridge_port_register(fClient, portName, JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
++            }
++
++            fRackPorts[kRackPortAudioIn1]  = fPatchbayAudioIns[0];
++            fRackPorts[kRackPortAudioIn2]  = fPatchbayNumIns > 1 ? fPatchbayAudioIns[1] : fPatchbayAudioIns[0];
++            fRackPorts[kRackPortAudioOut1] = fPatchbayAudioOuts[0];
++            fRackPorts[kRackPortAudioOut2] = fPatchbayNumOuts > 1 ? fPatchbayAudioOuts[1] : fPatchbayAudioOuts[0];
+             fRackPorts[kRackPortEventIn]   = jackbridge_port_register(fClient, "events-in",  JACK_DEFAULT_MIDI_TYPE,  JackPortIsInput, 0);
+             fRackPorts[kRackPortEventOut]  = jackbridge_port_register(fClient, "events-out", JACK_DEFAULT_MIDI_TYPE,  JackPortIsOutput, 0);
+ 
+@@ -1591,7 +1616,7 @@ public:
+             }
+             else
+             {
+-                pData->graph.create(2, 2, 0, 0);
++                pData->graph.create(fPatchbayNumIns, fPatchbayNumOuts, 0, 0);
+                 // pData->graph.setUsingExternalHost(true);
+                 // pData->graph.setUsingExternalOSC(true);
+                 patchbayRefresh(true, false, false);
+@@ -1750,6 +1775,8 @@ public:
+             pData->options.processMode == ENGINE_PROCESS_MODE_PATCHBAY)
+         {
+             carla_zeroPointers(fRackPorts, kRackPortCount);
++            carla_zeroPointers(fPatchbayAudioIns, kMaxPatchbayPorts);
++            carla_zeroPointers(fPatchbayAudioOuts, kMaxPatchbayPorts);
+             pData->graph.destroy();
+         }
+ 
+@@ -3003,22 +3030,28 @@ protected:
+             CARLA_SAFE_ASSERT_RETURN(pData->events.out != nullptr,);
+ 
+             // get buffers from jack
+-            float* const audioIn1  = (float*)jackbridge_port_get_buffer(fRackPorts[kRackPortAudioIn1], nframes);
+-            float* const audioIn2  = (float*)jackbridge_port_get_buffer(fRackPorts[kRackPortAudioIn2], nframes);
+-            float* const audioOut1 = (float*)jackbridge_port_get_buffer(fRackPorts[kRackPortAudioOut1], nframes);
+-            float* const audioOut2 = (float*)jackbridge_port_get_buffer(fRackPorts[kRackPortAudioOut2], nframes);
+-            void* const  eventIn   = jackbridge_port_get_buffer(fRackPorts[kRackPortEventIn],  nframes);
+-            void* const  eventOut  = jackbridge_port_get_buffer(fRackPorts[kRackPortEventOut], nframes);
++            const float* inBuf[kMaxPatchbayPorts];
++            /**/  float* outBuf[kMaxPatchbayPorts];
+ 
+-            // assert buffers
+-            CARLA_SAFE_ASSERT_RETURN(audioIn1 != nullptr,);
+-            CARLA_SAFE_ASSERT_RETURN(audioIn2 != nullptr,);
+-            CARLA_SAFE_ASSERT_RETURN(audioOut1 != nullptr,);
+-            CARLA_SAFE_ASSERT_RETURN(audioOut2 != nullptr,);
++            for (uint32_t i=0; i < fPatchbayNumIns; ++i)
++            {
++                inBuf[i] = (const float*)jackbridge_port_get_buffer(fPatchbayAudioIns[i], nframes);
++                CARLA_SAFE_ASSERT_RETURN(inBuf[i] != nullptr,);
++            }
++
++            for (uint32_t i=0; i < fPatchbayNumOuts; ++i)
++            {
++                outBuf[i] = (float*)jackbridge_port_get_buffer(fPatchbayAudioOuts[i], nframes);
++                CARLA_SAFE_ASSERT_RETURN(outBuf[i] != nullptr,);
++            }
+ 
+-            // create audio buffers
+-            const float* inBuf[2]  = { audioIn1, audioIn2 };
+-            /**/  float* outBuf[2] = { audioOut1, audioOut2 };
++            if (fPatchbayNumIns < 2)
++                inBuf[1] = inBuf[0];
++            if (fPatchbayNumOuts < 2)
++                outBuf[1] = outBuf[0];
++
++            void* const  eventIn   = jackbridge_port_get_buffer(fRackPorts[kRackPortEventIn],  nframes);
++            void* const  eventOut  = jackbridge_port_get_buffer(fRackPorts[kRackPortEventOut], nframes);
+ 
+             // initialize events
+             carla_zeroStructs(pData->events.in,  kMaxEngineEventInternalCount);
+@@ -3581,6 +3614,8 @@ protected:
+         fIsRunning = false;
+ #else
+         carla_zeroPointers(fRackPorts, kRackPortCount);
++        carla_zeroPointers(fPatchbayAudioIns, kMaxPatchbayPorts);
++        carla_zeroPointers(fPatchbayAudioOuts, kMaxPatchbayPorts);
+ #endif
+ 
+         callback(true, true, ENGINE_CALLBACK_ERROR, 0, 0, 0, 0, 0.0f,
+@@ -3632,6 +3667,26 @@ private:
+ 
+     jack_port_t* fRackPorts[kRackPortCount];
+ 
++    // Carlita: in patchbay mode, the client can have more than two audio
++    // inputs and outputs (CARLA_JACK_PATCHBAY_INS / _OUTS, default 2), so
++    // a single client can take every input of an interface.
++    static constexpr const uint32_t kMaxPatchbayPorts = 64;
++    jack_port_t* fPatchbayAudioIns[kMaxPatchbayPorts];
++    jack_port_t* fPatchbayAudioOuts[kMaxPatchbayPorts];
++    uint32_t fPatchbayNumIns;
++    uint32_t fPatchbayNumOuts;
++
++    static uint32_t patchbayPortsFromEnv(const char* const name) noexcept
++    {
++        if (const char* const value = std::getenv(name))
++        {
++            const int n = std::atoi(value);
++            if (n >= 1)
++                return std::min<uint32_t>(static_cast<uint32_t>(n), kMaxPatchbayPorts);
++        }
++        return 2;
++    }
++
+     bool fTimebaseMaster;
+     bool fTimebaseRolling;
+     uint64_t fTimebaseUsecs;

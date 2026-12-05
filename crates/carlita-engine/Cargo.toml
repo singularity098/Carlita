@@ -12,3 +12,7 @@ anyhow.workspace = true
 log.workspace = true
 crossbeam-channel.workspace = true
 tempfile.workspace = true
+libc.workspace = true
+# Meters the hardware inputs, and wires a single Carla JACK client to the
+# hardware (libjack is loaded at run time).
+jack = "0.14"

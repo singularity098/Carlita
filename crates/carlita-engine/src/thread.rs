@@ -2,7 +2,9 @@
 
 use crate::carla::{self, Host, RawCallback};
 use crate::hidden::HiddenDisplay;
+use crate::jack_side::JackSide;
 use crate::types::*;
+use crate::xrun_log::XrunLog;
 use carla_sys as sys;
 use carlita_core::discovery::default_search_paths;
 use carlita_core::rig::{self, LinkKind, Node, NodeIo, PortSel, RigLayout};
@@ -35,6 +37,13 @@ const GROUP_AUDIO_IN: &str = "Audio Input";
 const GROUP_AUDIO_OUT: &str = "Audio Output";
 const GROUP_MIDI_IN: &str = "Midi Input";
 const GROUP_MIDI_OUT: &str = "Midi Output";
+/// Tracks that can be recorded while Carla runs as a single JACK client:
+/// its client has two outputs for the rig and two more for each of these.
+pub const RECORD_TRACKS_SINGLE_CLIENT: usize = 16;
+/// Carla's environment variables for the audio ports of its JACK client in
+/// patchbay mode (packaging/appimage/carla-patches/jack-patchbay-ports.patch).
+const PATCHBAY_INS_ENV: &str = "CARLA_JACK_PATCHBAY_INS";
+const PATCHBAY_OUTS_ENV: &str = "CARLA_JACK_PATCHBAY_OUTS";
 
 /// Handle to the engine thread. Dropping it shuts the engine down.
 pub struct EngineHandle {
@@ -197,7 +206,7 @@ fn is_midi_hardware(client: &str) -> bool {
 /// Whether JACK client `name` is the one opened for plugin name `expected`.
 /// JACK appends "-01" and so on when the name is still taken (a crashed
 /// plugin's client may still be closing).
-fn client_matches(name: &str, expected: &str) -> bool {
+pub(crate) fn client_matches(name: &str, expected: &str) -> bool {
     name.strip_prefix(expected).is_some_and(|r| {
         r.is_empty()
             || (r.len() > 1 && r.starts_with('-') && r[1..].chars().all(|c| c.is_ascii_digit()))
@@ -216,6 +225,26 @@ fn midi_label(port: &str) -> String {
     match cut {
         Some(i) if i < port.len() => port[i..].trim().to_string(),
         _ => port.to_string(),
+    }
+}
+
+/// A track's input level from the level of each hardware input: its
+/// channels go left, right, left... as they are wired (`Engine::pair`), and a
+/// mono input to both sides.
+fn track_level(levels: &[f32], mask: u64) -> [f32; 2] {
+    let picked: Vec<f32> = levels
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k < 64 && mask & (1 << k) != 0)
+        .map(|(_, l)| *l)
+        .collect();
+    match picked.len() {
+        0 => [0.0; 2],
+        1 => [picked[0]; 2],
+        _ => picked.iter().enumerate().fold([0.0; 2], |mut m, (k, l)| {
+            m[k % 2] = m[k % 2].max(*l);
+            m
+        }),
     }
 }
 
@@ -255,6 +284,12 @@ struct Engine {
     /// wired in the JACK graph itself. Otherwise it is wired in Carla's
     /// internal graph.
     multi: bool,
+    /// Carla runs as one JACK client (JACK, not `multi`): the rig is wired
+    /// in its internal graph and its client to the hardware by `jack`.
+    single: bool,
+    /// Carlita's own JACK client, under JACK: meters the hardware inputs,
+    /// and wires Carla's single client.
+    jack: Option<JackSide>,
     /// The hardware inputs and MIDI devices last reported to the UI.
     hardware: Option<(Vec<String>, Vec<MidiDevice>)>,
     /// How many hardware inputs to meter one by one (0 = none).
@@ -280,6 +315,7 @@ struct Engine {
     state_dir: tempfile::TempDir,
     /// The hidden X servers of plugins that run on one.
     hidden: HashMap<SlotId, HiddenDisplay>,
+    xrun_log: XrunLog,
 }
 
 impl Engine {
@@ -295,6 +331,8 @@ impl Engine {
             raw_tx,
             running: false,
             multi: false,
+            single: false,
+            jack: None,
             hardware: None,
             probe_inputs: 0,
             config: EngineConfig::default(),
@@ -315,6 +353,7 @@ impl Engine {
                 .tempdir()
                 .expect("temp dir"),
             hidden: HashMap::new(),
+            xrun_log: XrunLog::new(),
         }
     }
 
@@ -355,6 +394,13 @@ impl Engine {
             self.emit_clients();
             self.dirty = true;
         }
+        if self.jack.as_ref().is_some_and(|j| j.take_changed()) {
+            // Devices came or went, or connections changed.
+            if self.single {
+                self.emit_clients();
+            }
+            self.dirty = true;
+        }
         // Load queued plugins one per tick so the UI keeps updating.
         if let Some(load) = self.pending_loads.pop_front() {
             self.add_plugin(load);
@@ -368,11 +414,82 @@ impl Engine {
         }
         if self.last_meters.elapsed() >= self.meter_interval {
             self.last_meters = Instant::now();
-            self.emit(Event::Meters(self.meters()));
+            let m = self.meters();
+            let (xruns, load) = (m.xruns, m.dsp_load);
+            let context = self.mode_text();
+            self.xrun_log.check(xruns, load, || context);
+            self.emit(Event::Meters(m));
         }
     }
 
+    /// How the engine runs, for the xrun log.
+    fn mode_text(&self) -> String {
+        let plugins: Vec<&Slot> = self.slots.iter().filter(|s| s.id().is_some()).collect();
+        let bridged = plugins.iter().filter(|s| s.info.is_bridge).count();
+        format!(
+            "{} frames @ {} Hz, {}, {} plugins ({} in their own process), {} Carla plugins in all",
+            self.host.buffer_size(),
+            self.host.sample_rate(),
+            if self.multi {
+                "a JACK client per plugin"
+            } else if self.single {
+                "one JACK client"
+            } else {
+                "one callback"
+            },
+            plugins.len(),
+            bridged,
+            self.slots.len(),
+        )
+    }
+
+    /// What a command was, for the xrun log (None: not worth noting).
+    fn command_text(&self, cmd: &Command) -> Option<String> {
+        let name = |slot: &SlotId| {
+            self.index_of(*slot)
+                .and_then(|i| self.slots[i].load.as_ref())
+                .map_or_else(|| format!("plugin {}", slot.0), |l| l.name.clone())
+        };
+        Some(match cmd {
+            Command::AddPlugin { load } => format!("add {}", load.name),
+            Command::RemovePlugin { slot } => format!("remove {}", name(slot)),
+            Command::SetLayout(_) => "layout change".into(),
+            Command::SetBypass { slot, bypassed } => format!(
+                "{} {}",
+                if *bypassed { "bypass" } else { "unbypass" },
+                name(slot)
+            ),
+            Command::LoadRig { loads, .. } => format!("load preset ({} plugins)", loads.len()),
+            Command::ClearRig => "clear rig".into(),
+            Command::ReloadPlugin { load } => format!("reload {}", load.name),
+            Command::RestartPlugin { slot, .. } => format!("restart {}", name(slot)),
+            Command::CaptureStates { .. } => "save plugin states".into(),
+            Command::ShowEditor { slot, show } => format!(
+                "{} editor of {}",
+                if *show { "show" } else { "hide" },
+                name(slot)
+            ),
+            Command::EmbedEditor { slot, .. } => format!("embed editor of {}", name(slot)),
+            Command::QueryParameters { slot } => format!("read parameters of {}", name(slot)),
+            Command::SetParameter { slot, .. } => format!("parameter of {}", name(slot)),
+            Command::SendNote { .. } => "note from the on-screen piano".into(),
+            Command::ProbeInputs { count } => format!("meter {count} inputs"),
+            Command::Reconnect { .. } => "reconnect".into(),
+            Command::SetRecorder(r) => if r.is_some() {
+                "recorder on"
+            } else {
+                "recorder off"
+            }
+            .into(),
+            Command::Note(text) => text.clone(),
+            _ => return None,
+        })
+    }
+
     fn handle(&mut self, cmd: Command) {
+        if let Some(text) = self.command_text(&cmd) {
+            self.xrun_log.note(text);
+        }
         match cmd {
             Command::Start(config) => self.start(config),
             Command::Stop => self.stop(),
@@ -383,7 +500,7 @@ impl Engine {
             }
             Command::QueryDrivers => {
                 self.emit(Event::Drivers(carla::drivers()));
-                if self.running && self.multi {
+                if self.running && (self.multi || self.single) {
                     self.emit_clients();
                 }
             }
@@ -409,13 +526,18 @@ impl Engine {
             }
             Command::ClearRig => self.clear_rig(),
             Command::ReloadPlugin { load } => self.reload_plugin(load),
-            Command::RestartPlugin { slot, headless } => {
+            Command::RestartPlugin {
+                slot,
+                headless,
+                isolate,
+            } => {
                 if let Some(i) = self.index_of(slot) {
                     if !self.slots[i].placeholder {
                         self.save_state_of(i);
                     }
                     if let Some(mut load) = self.slots[i].load.clone() {
                         load.headless = headless;
+                        load.isolate = isolate;
                         self.host.show_ui(i as u32, false);
                         self.reload_plugin(load);
                     }
@@ -506,6 +628,7 @@ impl Engine {
                 edges.dedup();
                 let _ = reply.send(edges);
             }
+            Command::Note(_) => {}
             Command::Shutdown => unreachable!("handled in run loop"),
         }
     }
@@ -556,11 +679,30 @@ impl Engine {
         if self.running {
             self.stop();
         }
-        let multi = is_jack_driver(&config.driver);
-        let h = &self.host;
+        let jack = is_jack_driver(&config.driver);
         // Under JACK every plugin gets its own JACK client, so each track
-        // can take any hardware inputs and MIDI devices: Carla's own client
-        // has only two inputs and one MIDI input that merges every device.
+        // can take any hardware inputs and MIDI devices. Or Carla runs as a
+        // single client with an input for each hardware input (a patched
+        // Carla; Carla's own has two), wiring the rig in its own graph and
+        // processing it in one callback, as a DAW does: fewer threads to wake
+        // up every cycle, so steadier at small buffers. MIDI devices then
+        // come in merged.
+        let multi = jack && !config.single_client;
+        let single = jack && config.single_client;
+        // Carlita's own JACK client meters the hardware inputs. Opened
+        // before Carla so its input count is known.
+        self.jack = None;
+        if jack {
+            match JackSide::open(&config.input_client) {
+                Ok(j) => self.jack = Some(j),
+                Err(e) => log::warn!("no input meters: {e}"),
+            }
+        }
+        let carla_ports = single.then(|| {
+            let ins = self.jack.as_ref().map_or(2, |j| j.meter_count());
+            (ins.max(1), 2 + 2 * RECORD_TRACKS_SINGLE_CLIENT)
+        });
+        let h = &self.host;
         h.set_option(
             sys::ENGINE_OPTION_PROCESS_MODE,
             if multi {
@@ -661,7 +803,13 @@ impl Engine {
         self.view = View::Internal;
         self.hardware = None;
         self.config = config.clone();
+        if let Some((ins, outs)) = carla_ports {
+            std::env::set_var(PATCHBAY_INS_ENV, ins.to_string());
+            std::env::set_var(PATCHBAY_OUTS_ENV, outs.to_string());
+        }
         let init = self.host.init(&config.driver, &config.client_name);
+        std::env::remove_var(PATCHBAY_INS_ENV);
+        std::env::remove_var(PATCHBAY_OUTS_ENV);
         if pw_request {
             // Only Carla's own client asks. Left set, every plugin bridge and
             // a restarted Carlita would inherit the values (and a restart
@@ -674,6 +822,7 @@ impl Engine {
             Ok(()) => {
                 self.running = true;
                 self.multi = multi;
+                self.single = single;
                 self.drain();
                 if multi {
                     // The JACK graph is the rig's graph from now on.
@@ -690,9 +839,47 @@ impl Engine {
                     config.driver,
                     if multi {
                         ", one JACK client per plugin"
+                    } else if single {
+                        ", one JACK client"
                     } else {
                         ""
                     }
+                );
+                if single {
+                    let ins = self.ports(
+                        self.internal.client_id(GROUP_AUDIO_IN).unwrap_or(u32::MAX),
+                        false,
+                        true,
+                    );
+                    let want = carla_ports.map_or(0, |(i, _)| i);
+                    if ins.len() < want {
+                        log::warn!(
+                            "Carla's JACK client has {} inputs, not {want}: this Carla \
+                             lacks Carlita's patch (jack-patchbay-ports), so tracks \
+                             can only take the first {}",
+                            ins.len(),
+                            ins.len()
+                        );
+                    }
+                }
+                self.xrun_log.start(
+                    config.xrun_log.clone(),
+                    &format!(
+                        "{} @ {sr} Hz, {bs} frames, {}, plugins {}",
+                        config.driver,
+                        if multi {
+                            "a JACK client per plugin"
+                        } else if single {
+                            "one JACK client"
+                        } else {
+                            "one callback"
+                        },
+                        if config.isolate_plugins {
+                            "in their own processes"
+                        } else {
+                            "in Carlita's process"
+                        }
+                    ),
                 );
                 self.emit(Event::Started {
                     driver: config.driver,
@@ -705,6 +892,7 @@ impl Engine {
             }
             Err(e) => {
                 log::error!("engine failed to start with {}: {e}", config.driver);
+                self.jack = None;
                 self.config = config;
                 self.emit(Event::StartFailed(e));
             }
@@ -717,9 +905,11 @@ impl Engine {
         }
         self.host.remove_all();
         self.host.close();
+        self.jack = None;
         self.hidden.clear();
         self.running = false;
         self.multi = false;
+        self.single = false;
         self.hardware = None;
         self.slots.clear();
         self.pending_loads.clear();
@@ -753,9 +943,21 @@ impl Engine {
     }
 
     fn emit_clients(&self) {
-        self.emit(Event::Clients(
-            self.external.clients_info(&self.config.client_name),
-        ));
+        let own = &self.config.client_name;
+        let clients = match &self.jack {
+            Some(j) if self.single => j
+                .clients()
+                .into_iter()
+                .filter(|(name, c)| !is_own_client(name, own) && c.audio_ins + c.audio_outs > 0)
+                .map(|(name, c)| ClientInfo {
+                    name,
+                    audio_ins: c.audio_ins,
+                    audio_outs: c.audio_outs,
+                })
+                .collect(),
+            _ => self.external.clients_info(own),
+        };
+        self.emit(Event::Clients(clients));
     }
 
     // --------------------------------------------------------------- plugins
@@ -799,8 +1001,17 @@ impl Engine {
                 0,
                 Some(&folder.to_string_lossy()),
             );
-            self.host
-                .set_option(sys::ENGINE_OPTION_PREFER_PLUGIN_BRIDGES, 1, None);
+        }
+        // The plugin's own choice to run in its own process or not; a
+        // hidden display needs a process of its own.
+        let isolate = folder.is_some() || load.isolate.unwrap_or(self.config.isolate_plugins);
+        let isolate_changed = isolate != self.config.isolate_plugins;
+        if isolate_changed {
+            self.host.set_option(
+                sys::ENGINE_OPTION_PREFER_PLUGIN_BRIDGES,
+                isolate as i32,
+                None,
+            );
         }
         let result = self.host.add_plugin(
             carla::binary_type(p.arch),
@@ -816,6 +1027,8 @@ impl Engine {
                 0,
                 Some(&carla::library_folder().to_string_lossy()),
             );
+        }
+        if isolate_changed {
             self.host.set_option(
                 sys::ENGINE_OPTION_PREFER_PLUGIN_BRIDGES,
                 self.config.isolate_plugins as i32,
@@ -940,9 +1153,13 @@ impl Engine {
             self.drain();
             self.dirty = true;
         }
+        // Under JACK, Carlita's own JACK client meters the inputs.
+        let meter_buses = self.jack.is_none();
         for (id, volume) in tracks {
             for owner in [Owner::TrackBus(id), Owner::TrackInputBus(id)] {
-                if self.slot_of(owner).is_none() {
+                if self.slot_of(owner).is_none()
+                    && (meter_buses || matches!(owner, Owner::TrackBus(_)))
+                {
                     self.add_bus(owner);
                 }
             }
@@ -956,7 +1173,7 @@ impl Engine {
             }
         }
         for k in 0..probes {
-            if self.slot_of(Owner::InputProbe(k)).is_none() {
+            if meter_buses && self.slot_of(Owner::InputProbe(k)).is_none() {
                 self.add_bus(Owner::InputProbe(k));
             }
         }
@@ -1019,6 +1236,11 @@ impl Engine {
         // Picks up the plugin's group in the internal graph.
         self.drain();
         if !placeholder {
+            self.xrun_log.note(format!(
+                "loaded {}{}",
+                load.name,
+                if info.is_bridge { " (own process)" } else { "" }
+            ));
             self.prepare_loaded(id, &load, &info);
             self.emit(Event::PluginLoaded { slot, info });
         }
@@ -1171,6 +1393,7 @@ impl Engine {
         }
         let name = slot.name.clone();
         log::error!("plugin {name} crashed: {message}");
+        self.xrun_log.note(format!("{name} crashed"));
         self.host.replace_plugin(id);
         if self.add_placeholder(&name).is_ok() {
             self.slots[i].placeholder = true;
@@ -1309,6 +1532,7 @@ impl Engine {
             }
             sys::ENGINE_CALLBACK_ENGINE_STOPPED | sys::ENGINE_CALLBACK_QUIT if self.running => {
                 self.running = false;
+                self.jack = None;
                 self.slots.clear();
                 self.internal.clear();
                 self.external.clear();
@@ -1585,6 +1809,30 @@ impl Engine {
                 }
             }
         }
+        // With one JACK client, each track's output also goes to a pair of
+        // Carla's outputs, for the stem recorder (`rewire_jack`).
+        if self.single && self.recorder.is_some() {
+            let outs = self.hardware_outputs();
+            for (i, t) in self
+                .layout
+                .tracks
+                .iter()
+                .enumerate()
+                .take(RECORD_TRACKS_SINGLE_CLIENT)
+            {
+                if let Some(bus) = self.group(Owner::TrackBus(t.id)) {
+                    let pair = outs
+                        .iter()
+                        .skip(2 + 2 * i)
+                        .take(2)
+                        .copied()
+                        .collect::<Vec<_>>();
+                    if pair.len() == 2 {
+                        audio(&mut out, &self.endpoints(bus, false, true), &pair);
+                    }
+                }
+            }
+        }
         // The stem recorder: each track's output, and the inputs it takes.
         let recorder = self.recorder_group();
         if let Some(rec) = recorder {
@@ -1683,14 +1931,126 @@ impl Engine {
             // Our own connection changes do not need another pass.
             self.dirty = dirty;
         }
+        self.rewire_jack();
         self.emit_hardware();
+    }
+
+    /// The JACK connections Carlita's own client looks after: the hardware
+    /// inputs into its meters and, with Carla as one JACK client, that
+    /// client to the hardware, the MIDI devices and the stem recorder.
+    fn rewire_jack(&self) {
+        let Some(j) = &self.jack else { return };
+        let cfg = &self.config;
+        let mut want: HashSet<(String, String)> = HashSet::new();
+        // Inputs whose every connection is Carlita's to make.
+        let mut managed: Vec<String> = Vec::new();
+        // Outputs whose connections to these ports are Carlita's.
+        let mut managed_out: Vec<(String, HashSet<String>)> = Vec::new();
+        let hw_in = j.hardware_inputs(&cfg.input_client);
+        for k in 0..j.meter_count() {
+            let Some(meter) = j.meter_port(k) else {
+                continue;
+            };
+            managed.push(meter.to_string());
+            if let (true, Some(h)) = (cfg.auto_connect, hw_in.get(k)) {
+                want.insert((h.clone(), meter.to_string()));
+            }
+        }
+        if self.single {
+            let me = &cfg.client_name;
+            let ins = j.own_ports(me, true, "audio");
+            let outs = j.own_ports(me, false, "audio");
+            if cfg.auto_connect {
+                for (k, p) in ins.iter().enumerate() {
+                    managed.push(p.clone());
+                    if let Some(h) = hw_in.get(k) {
+                        want.insert((h.clone(), p.clone()));
+                    }
+                }
+                if let Some(ev) = j.own_ports(me, true, "midi").first() {
+                    managed.push(ev.clone());
+                    for m in j.midi_hardware(is_midi_hardware) {
+                        want.insert((m, ev.clone()));
+                    }
+                }
+                let mut hw_out = j.hardware_outputs(&cfg.output_client);
+                hw_out.truncate(2);
+                let main: Vec<String> = outs.iter().take(2).cloned().collect();
+                let (m, h): (Vec<&str>, Vec<&str>) = (
+                    main.iter().map(String::as_str).collect(),
+                    hw_out.iter().map(String::as_str).collect(),
+                );
+                for (a, b) in Self::pair(&m, &h) {
+                    want.insert((a.to_string(), b.to_string()));
+                }
+                let scope: HashSet<String> = hw_out.into_iter().collect();
+                for o in main {
+                    managed_out.push((o, scope.clone()));
+                }
+            }
+            if let Some(rec) = &self.recorder {
+                let rec_ins = j.own_ports(rec, true, "audio");
+                let named = |prefix: &str| -> Vec<String> {
+                    let mut v: Vec<String> = rec_ins
+                        .iter()
+                        .filter(|p| p.rsplit(':').next().is_some_and(|n| n.starts_with(prefix)))
+                        .cloned()
+                        .collect();
+                    v.sort();
+                    v
+                };
+                managed.extend(rec_ins.iter().cloned());
+                for (i, t) in self
+                    .layout
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .take(RECORD_TRACKS_SINGLE_CLIENT)
+                {
+                    let to = named(&format!("t{}_out_", t.id.0));
+                    for (a, b) in outs.iter().skip(2 + 2 * i).take(2).zip(&to) {
+                        want.insert((a.clone(), b.clone()));
+                    }
+                    if cfg.auto_connect {
+                        let mask = t.input.mask();
+                        let from = hw_in
+                            .iter()
+                            .enumerate()
+                            .filter(|(k, _)| *k < 64 && mask & (1 << k) != 0)
+                            .map(|(_, p)| p);
+                        for (a, b) in from.zip(named(&format!("t{}_dry_", t.id.0))) {
+                            want.insert((a.clone(), b));
+                        }
+                    }
+                }
+            }
+        }
+        for (a, b) in &want {
+            if !j.connections(a).contains(b) {
+                j.connect(a, b);
+            }
+        }
+        for to in &managed {
+            for from in j.connections(to) {
+                if !want.contains(&(from.clone(), to.clone())) {
+                    j.disconnect(&from, to);
+                }
+            }
+        }
+        for (from, scope) in &managed_out {
+            for to in j.connections(from) {
+                if scope.contains(&to) && !want.contains(&(from.clone(), to.clone())) {
+                    j.disconnect(from, &to);
+                }
+            }
+        }
     }
 
     /// Tells the UI which hardware inputs and MIDI devices there are, when
     /// that changed.
     fn emit_hardware(&mut self) {
         let pb = self.routing();
-        let inputs: Vec<String> = self
+        let mut inputs: Vec<String> = self
             .hardware_inputs()
             .into_iter()
             .map(|(g, p)| {
@@ -1700,6 +2060,16 @@ impl Engine {
                     .unwrap_or_default()
             })
             .collect();
+        // Carla's single client numbers its inputs; name them after the
+        // hardware inputs they are connected to.
+        if let (true, Some(j)) = (self.single && self.config.auto_connect, &self.jack) {
+            let hw = j.hardware_inputs(&self.config.input_client);
+            for (name, port) in inputs.iter_mut().zip(hw) {
+                *name = port
+                    .split_once(':')
+                    .map_or(port.clone(), |(_, p)| p.to_string());
+            }
+        }
         let midi: Vec<MidiDevice> = self
             .midi_devices()
             .into_iter()
@@ -1758,15 +2128,33 @@ impl Engine {
                 .find(|(s, _)| *s == id)
                 .map_or(0, |(_, l)| *l)
         });
-        let track_inputs: Vec<(TrackId, [f32; 2])> = self
-            .layout
-            .tracks
-            .iter()
-            .map(|t| (t.id, peak(Owner::TrackInputBus(t.id), true)))
-            .collect();
-        let hardware_inputs: Vec<f32> = (0..self.probe_inputs)
-            .map(|c| peak(Owner::InputProbe(c / 2), true)[(c % 2) as usize])
-            .collect();
+        let (track_inputs, hardware_inputs): (Vec<(TrackId, [f32; 2])>, Vec<f32>) = match &self.jack
+        {
+            // Carlita's JACK client meters each hardware input.
+            Some(j) => {
+                let levels = j.take_peaks();
+                let tracks = self
+                    .layout
+                    .tracks
+                    .iter()
+                    .map(|t| (t.id, track_level(&levels, t.input.mask())))
+                    .collect();
+                let probes = (0..self.probe_inputs as usize)
+                    .map(|c| levels.get(c).copied().unwrap_or(0.0))
+                    .collect();
+                (tracks, probes)
+            }
+            None => (
+                self.layout
+                    .tracks
+                    .iter()
+                    .map(|t| (t.id, peak(Owner::TrackInputBus(t.id), true)))
+                    .collect(),
+                (0..self.probe_inputs)
+                    .map(|c| peak(Owner::InputProbe(c / 2), true)[(c % 2) as usize])
+                    .collect(),
+            ),
+        };
         Meters {
             input: track_inputs
                 .iter()

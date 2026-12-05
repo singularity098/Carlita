@@ -61,6 +61,12 @@ export global Options {
     in property <[string]> buffer-sizes: ["32", "64", "128", "256", "512", "1024"];
     in property <string> buffer-size;
     in property <bool> isolate-plugins;
+    in property <bool> single-client;
+    // Where the selected plugin runs, whatever isolate-plugins says.
+    in property <[string]> plugin-isolates: ["As set above", "Own process", "Carlita's process"];
+    in property <string> plugin-isolate: "As set above";
+    // Where each xrun is logged.
+    in property <string> xrun-log;
     callback set-driver(string);
     callback set-device(string);
     callback set-input(string);
@@ -69,6 +75,8 @@ export global Options {
     callback set-sample-rate(string);
     callback set-buffer-size(string);
     callback set-isolate(bool);
+    callback set-single-client(bool);
+    callback set-plugin-isolate(string);
     callback restart-engine;
     callback reset-xruns;
 
@@ -319,13 +327,44 @@ component AudioPage inherits VerticalLayout {
         picked(v) => { Options.set-buffer-size(v); }
     }
     SettingRow {
+        label: "One JACK client";
+        detail: "Process the whole rig in one JACK client, as a DAW does: steadier at small buffers. MIDI devices then reach every track.";
+        Toggle {
+            tip: "Under JACK (and PipeWire): one client for the rig instead of one per plugin. Restarts the audio engine.";
+            checked: Options.single-client;
+            toggled(v) => { Options.set-single-client(v); }
+        }
+    }
+    SettingRow {
         label: "Isolate plugins";
-        detail: "Run each plugin in its own process so a crash cannot stop the audio";
+        detail: "Run each plugin in its own process so a crash cannot stop the audio. Costs some time every audio cycle.";
         Toggle {
             tip: "Each plugin in its own process. Applies when the engine restarts.";
             checked: Options.isolate-plugins;
             toggled(v) => { Options.set-isolate(v); }
         }
+    }
+    SectionTitle { text: "SELECTED PLUGIN RUNS IN"; }
+    Text {
+        text: Options.selected-plugin == "" ? "Select a plugin in the chain to run it apart from (or with) the rest. Remembered for this plugin in every preset."
+            : "Where \"" + Options.selected-plugin + "\" runs: in a process of its own (a crash only stops it) or in Carlita's (no time lost handing audio over). Remembered for this plugin in every preset; changing it restarts the plugin, keeping its settings.";
+        color: Theme.text-dim;
+        font-size: Theme.font-small;
+        font-weight: Theme.regular;
+        wrap: word-wrap;
+    }
+    if Options.selected-plugin != "": Dropdown {
+        options: Options.plugin-isolates;
+        selected: Options.plugin-isolate;
+        tip: "Where the selected plugin runs";
+        picked(v) => { Options.set-plugin-isolate(v); }
+    }
+    Text {
+        text: "Each xrun is logged, with what happened just before it, in " + Options.xrun-log;
+        color: Theme.text-dim;
+        font-size: Theme.font-small;
+        font-weight: Theme.regular;
+        wrap: word-wrap;
     }
     BigButton {
         text: "Restart audio engine";

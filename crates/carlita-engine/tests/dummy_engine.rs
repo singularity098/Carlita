@@ -38,6 +38,7 @@ fn load(slot: u64, label: &str) -> PluginLoad {
         bypassed: false,
         state: None,
         headless: false,
+        isolate: None,
     }
 }
 
@@ -187,8 +188,13 @@ fn live_rig_on_dummy_driver() {
     let n = |i: u64| format!("Carlita.{i} audiogain_s-{i}");
     wait_graph(&engine, "two tracks wired", |g| {
         has(g, hw_in, &n(0))
-            && has(g, hw_in, "Carlita.in-100")
-            && has(g, hw_in, "Carlita.in-101")
+            // Under JACK, Carlita's one meter client meters the inputs;
+            // otherwise a bus per track does.
+            && (if jack {
+                has(g, hw_in, METER_CLIENT) && !g.iter().any(|(_, b)| b.starts_with("Carlita.in-"))
+            } else {
+                has(g, hw_in, "Carlita.in-100") && has(g, hw_in, "Carlita.in-101")
+            })
             && has(g, &n(0), &n(1))
             && has(g, &n(1), &n(2))
             // The dry lane.
@@ -281,13 +287,15 @@ fn live_rig_on_dummy_driver() {
     assert!(m.total_latency_ms() > 0.0);
     assert!(m.hardware_inputs.is_empty());
 
-    // Probing the hardware inputs meters each of them on its own, two per
-    // probe, until it is turned off.
+    // Probing the hardware inputs meters each of them on its own (without
+    // JACK, two per probe), until it is turned off.
     let count = inputs.len().min(4) as u16;
     engine.send(Command::ProbeInputs { count });
-    wait_graph(&engine, "inputs probed", |g| {
-        has(g, hw_in, "Carlita.probe-1") && (count <= 2 || has(g, hw_in, "Carlita.probe-2"))
-    });
+    if !jack {
+        wait_graph(&engine, "inputs probed", |g| {
+            has(g, hw_in, "Carlita.probe-1") && (count <= 2 || has(g, hw_in, "Carlita.probe-2"))
+        });
+    }
     wait_for(
         &engine,
         "input levels",

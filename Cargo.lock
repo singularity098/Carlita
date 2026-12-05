@@ -772,6 +772,8 @@ dependencies = [
  "carla-sys",
  "carlita-core",
  "crossbeam-channel",
+ "jack",
+ "libc",
  "log",
  "tempfile",
 ]
