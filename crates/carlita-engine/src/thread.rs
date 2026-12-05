@@ -698,9 +698,15 @@ impl Engine {
                 Err(e) => log::warn!("no input meters: {e}"),
             }
         }
+        // At least as many outputs as inputs: Carla's graph (water) copies
+        // its result back over every channel of a buffer as wide as the
+        // wider side, reading past the outputs when there are more inputs.
+        // Each such channel fails an assertion that Carla prints from the
+        // audio thread, every cycle. The outputs past the main pair and the
+        // record tracks are left unconnected.
         let carla_ports = single.then(|| {
-            let ins = self.jack.as_ref().map_or(2, |j| j.meter_count());
-            (ins.max(1), 2 + 2 * RECORD_TRACKS_SINGLE_CLIENT)
+            let ins = self.jack.as_ref().map_or(2, |j| j.meter_count()).max(1);
+            (ins, ins.max(2 + 2 * RECORD_TRACKS_SINGLE_CLIENT))
         });
         let h = &self.host;
         h.set_option(
