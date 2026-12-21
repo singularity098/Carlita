@@ -1,0 +1,132 @@
+// About Carlita: what it is, its version, who makes it (Lunar Magma) and its
+// license.
+import { Theme } from "theme.slint";
+import { BigButton, IconButton } from "widgets.slint";
+import { Icons } from "icons.slint";
+
+export global About {
+    in-out property <bool> shown;
+    in property <string> version;
+    // Opens the project's page in the browser.
+    callback open-page;
+}
+
+// The Lunar Magma logo in the theme's colours: the moon and "Magma" take its
+// paint, "Lunar" its text colour.
+export component LunarMagmaLogo inherits Rectangle {
+    width: 240px;
+    height: self.width * 139.7 / 332.6;
+    accessible-role: image;
+    accessible-label: "Lunar Magma";
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../../../assets/lunar-magma/moon.svg");
+        colorize: @linear-gradient(180deg, Theme.paint-a 0%, Theme.paint-b 55%, Theme.paint-c 100%);
+    }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../../../assets/lunar-magma/lunar.svg");
+        colorize: Theme.text;
+    }
+    // (The word starts at 43 % of the picture's width.)
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../../../assets/lunar-magma/magma.svg");
+        colorize: @linear-gradient(90deg, Theme.paint-a 43%, Theme.paint-b 72%, Theme.paint-c 100%);
+    }
+}
+
+export component AboutDialog inherits Rectangle {
+    // After it has gone: the window takes the keyboard back.
+    callback closed;
+    function close() {
+        About.shown = false;
+        root.closed();
+    }
+    background: Theme.scrim;
+    TouchArea { clicked => { root.close(); } }
+    about-keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape || e.text == Key.Return { root.close(); }
+            accept
+        }
+    }
+    Rectangle {
+        width: min(460px, root.width - 32px);
+        height: min(card.preferred-height, root.height - 32px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.popup;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #000000c0;
+        clip: true;
+        // Clicks on the card stay on it.
+        TouchArea { }
+        card := VerticalLayout {
+            padding: 26px;
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: center;
+                Image { source: @image-url("../../../assets/branding/carlita-icon.svg"); width: 84px; height: 84px; accessible-role: none; }
+            }
+            Text {
+                text: "Carlita";
+                font-size: Theme.font-title;
+                color: Theme.text;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Version " + About.version;
+                font-size: Theme.font-small;
+                color: Theme.text-dim;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "A touch-first plugin chain host for a pedalboard.";
+                color: Theme.text-dim;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 6px; }
+            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle { height: 6px; }
+            Text {
+                text: "Free software by";
+                font-size: Theme.font-small;
+                color: Theme.text-faint;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                LunarMagmaLogo { }
+            }
+            Rectangle { height: 6px; }
+            Text {
+                text: "Carlita's own code is under the MIT license. The app as a whole is under the GPL 3, as the Carla engine in it is under the GPL.";
+                font-size: Theme.font-small;
+                color: Theme.text-dim;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 4px; }
+            HorizontalLayout {
+                alignment: center;
+                BigButton { text: "Carlita on GitHub"; clicked => { About.open-page(); } }
+            }
+        }
+        IconButton {
+            x: parent.width - self.width - 10px;
+            y: 10px;
+            icon: Icons.close;
+            tip: "Close (Esc)";
+            clicked => { root.close(); }
+        }
+    }
+}

@@ -48,6 +48,8 @@ if [ -n "${CARLA_PREFIX:-}" ] && [ -z "${CARLITA_STOCK_BRIDGE:-}" ]; then
 fi
 install -m755 "$ROOT/packaging/appimage/AppRun" "$APPDIR/AppRun"
 install -m644 "$ROOT/packaging/appimage/carlita.desktop" "$APPDIR/carlita.desktop"
+install -Dm644 "$ROOT/LICENSE" "$APPDIR/usr/share/doc/carlita/LICENSE"
+install -Dm644 "$ROOT/licenses/GPL-3.0.txt" "$APPDIR/usr/share/doc/carlita/GPL-3.0.txt"
 install -m644 "$ROOT/assets/branding/carlita-app-icon.svg" "$APPDIR/carlita.svg"
 
 mkdir -p "$TOOLS"

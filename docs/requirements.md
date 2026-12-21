@@ -10,7 +10,7 @@ A touch-first plugin chain host for a pedalboard: Rust app, Carla engine, Slint 
 - **UI:** Slint, dark theme, GPU renderer (Skia)
 - **Plugins:** native Linux VST2, VST3, CLAP, LV2, and Windows plugins through yabridge (yabridge managed by the user separately)
 - **Display server:** X11 (or XWayland), because plugin editors are X11 windows
-- **License:** GPL-2.0-or-later compatible, to match Carla
+- **License:** Carlita's own code is MIT (the owner's decision, 2026-12-21); compatible with Carla's GPL-2.0-or-later, which the built app is bound by
 - **Packaging:** Available as an appimage
 
 ## Audio and plugin hosting

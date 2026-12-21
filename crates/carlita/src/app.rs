@@ -5,7 +5,7 @@ use crate::midi_in::MidiListener;
 use crate::scan::{self, ScanMsg};
 use crate::system::{SysCmd, SysEvent, SystemWorker};
 use crate::{
-    BtItem, IoChoice, MainWindow, MappingItem, Options, ParamItem, PluginItem, Recording, SlotItem,
+    About, BtItem, IoChoice, MainWindow, MappingItem, Options, ParamItem, PluginItem, Recording, SlotItem,
     TextUtil, Theme, TrackIo, TrackItem, WifiItem,
 };
 use carlita_core::midi::{self, BypassChange, MidiAction, MidiMapping, MidiMessage};
@@ -470,6 +470,14 @@ impl App {
 
         let o = ui.global::<Options>();
         o.set_version(ss(env!("CARGO_PKG_VERSION")));
+        let about = ui.global::<About>();
+        about.set_version(ss(env!("CARGO_PKG_VERSION")));
+        about.on_open_page(|| {
+            let url = env!("CARGO_PKG_REPOSITORY");
+            if let Err(e) = std::process::Command::new("xdg-open").arg(url).spawn() {
+                log::warn!("could not open {url}: {e}");
+            }
+        });
         o.set_fullscreen(d.fullscreen);
         o.set_fullscreen_maximized(d.fullscreen_maximized);
         o.set_editor_zooms(strings(

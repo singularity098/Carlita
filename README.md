@@ -191,11 +191,19 @@ plugin editors are X11 windows and are shown inside it by reparenting.
 
 ## License
 
-GPL-3.0-or-later (see [LICENSE](LICENSE)). Carla is GPL-2.0-or-later and
-Slint is used under its GPL-3.0 option. GPL-3.0-or-later is the license the
-combined binary ends up under anyway, and it remains compatible with Carla.
-The `carla-sys` crate on its own is GPL-2.0-or-later.
+Carlita's own code is under the [MIT license](LICENSE). The app as a whole is
+under the GPL 3 ([licenses/GPL-3.0.txt](licenses/GPL-3.0.txt)): it is built on
+Carla, which is GPL-2.0-or-later, and Slint is used under its GPL-3.0 option.
+The `carla-sys` crate, the bindings to Carla, stays GPL-2.0-or-later.
 
 The Jost font in `assets/fonts/` is under the SIL Open Font License
 (`assets/fonts/OFL.txt`). The look and themes come from
 [Xythos](https://github.com/singularity098/xythos).
+
+<p align="center">
+  <sub>Carlita is free software by</sub><br><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/lunar-magma/lunar-magma-dark.svg">
+    <img src="assets/lunar-magma/lunar-magma-light.svg" alt="Lunar Magma" width="200">
+  </picture>
+</p>

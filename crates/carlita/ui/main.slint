@@ -23,10 +23,11 @@ import { PluginBrowser } from "browser.slint";
 import { OptionsPanel, Options, Recording, ListRow } from "options.slint";
 import { TextPrompt, Piano, TextUtil } from "keyboards.slint";
 import { TrackBar } from "trackbar.slint";
+import { About, AboutDialog } from "about.slint";
 import { Icon, Icons, IconArt } from "icons.slint";
 import { Tips, TooltipLayer } from "tooltip.slint";
 
-export { Theme, ThemeLook, Options, Recording, TextUtil, IconArt, TrackIo, SlotItem, TrackItem, PluginItem, ParamItem, WifiItem, BtItem, MappingItem, IoChoice }
+export { Theme, About, ThemeLook, Options, Recording, TextUtil, IconArt, TrackIo, SlotItem, TrackItem, PluginItem, ParamItem, WifiItem, BtItem, MappingItem, IoChoice }
 
 // A sidebar that follows the finger and snaps open or closed.
 component EdgeStrip inherits Rectangle {
@@ -485,7 +486,7 @@ export component MainWindow inherits Window {
     function over-right(x: length, y: length) -> bool { x >= root.width - root.right-width && y >= root.top-inset }
     // Something over the sidebars: the pointer moving over it is not the
     // pointer leaving a sidebar.
-    property <bool> overlay-open: root.browser-open || root.prompt-open || root.confirm-text != "";
+    property <bool> overlay-open: root.browser-open || root.prompt-open || root.confirm-text != "" || About.shown;
 
     // Every pointer move and press in the window, called from the window's
     // event filter before any element sees it (a click on a button inside a
@@ -1122,6 +1123,14 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    if About.shown: AboutDialog {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        closed => { keys.focus(); }
     }
 
     // Always there (only shown with a message) so the editor can make room

@@ -1,5 +1,6 @@
 // Right sidebar: options. Every toggle applies immediately.
 import { Theme } from "theme.slint";
+import { About } from "about.slint";
 import { BigButton, Toggle, Chip, SectionTitle, SettingRow, Segmented, BigSlider, CollapseButton, Dropdown, IconButton, Tip } from "widgets.slint";
 import { WifiItem, BtItem, MappingItem } from "types.slint";
 import { Icon, Icons } from "icons.slint";
@@ -828,6 +829,13 @@ component SystemPage inherits VerticalLayout {
         danger: true;
         tip: "Shut down the computer (asks first)";
         clicked => { Options.shutdown(); }
+    }
+    Rectangle { height: 4px; }
+    BigButton {
+        text: "About Carlita";
+        icon-line: Icons.info-line;
+        tip: "What Carlita is, who makes it and its license";
+        clicked => { About.shown = true; }
     }
 }
 

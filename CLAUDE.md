@@ -10,3 +10,9 @@ Notes for Claude working on Carlita. See `README.md` for what the project is.
   session. Even then, don't use that branch: commit on `main` and push `main`
   (`git push origin HEAD:main`). Don't push the session branch.
 - This is a solo project: branches and PRs add very little here and create unwanted overhead.
+
+## Lunar Magma, About and the licence
+
+- Lunar Magma is the name the owner publishes this software under (owner, 2026-12-21). The About dialog (`about.slint`, opened at the bottom of the System page) shows its logo.
+- The logo is three white layers in `assets/lunar-magma/` (moon, lunar, magma) that `LunarMagmaLogo` colours with the theme's paint; the README uses `lunar-magma-{dark,light}.svg` beside them.
+- Our own code is MIT (`LICENSE`), but the built app as a whole is under the GPL 3 (`licenses/GPL-3.0.txt`, which every package ships) because of Carla, which it's built on (`carla-sys` stays GPL-2.0-or-later). Keep saying so in the README and the About dialog, and don't promise MIT for the binaries.
