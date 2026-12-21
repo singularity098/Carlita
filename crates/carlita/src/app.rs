@@ -40,6 +40,13 @@ const ROW_PARALLEL: f32 = 52.0;
 const ROW_LANE: f32 = 40.0;
 const ROW_DRY: f32 = 48.0;
 const TOAST_TIMEOUT: Duration = Duration::from_secs(4);
+/// A preset's "Loaded" toast waits until its plugins have loaded and the
+/// editor shown has been up this long (the editor host shows a new editor
+/// whole for 600 ms before an overlay may cut it), so the toast doesn't come
+/// up over a half-drawn screen and get redrawn under as it loads.
+const LOADED_TOAST_SETTLE: Duration = Duration::from_millis(900);
+/// ... but no longer than this after the preset was loaded.
+const LOADED_TOAST_MAX_WAIT: Duration = Duration::from_secs(20);
 /// The choices for where the selected plugin runs (Audio options).
 const ISOLATE_DEFAULT: &str = "As set above";
 const ISOLATE_OWN: &str = "Own process";
@@ -162,6 +169,11 @@ pub struct App {
     prompt: Option<Prompt>,
     confirm: Option<Confirm>,
     toast_at: Option<Instant>,
+    /// A toast held back until the preset just loaded has finished loading
+    /// (see `LOADED_TOAST_SETTLE`), and when the preset was loaded.
+    pending_toast: Option<(String, Instant)>,
+    /// The editor last attached to the main window, and when.
+    editor_attached: Option<(u64, Instant)>,
     options_page: i32,
     last_sys_refresh: Instant,
     /// The chain sidebar was out at the last poll (its recording card lists
@@ -362,6 +374,8 @@ impl App {
             prompt: None,
             confirm: None,
             toast_at: None,
+            pending_toast: None,
+            editor_attached: None,
             options_page: 0,
             last_sys_refresh: Instant::now(),
             chain_open: false,
@@ -1241,6 +1255,11 @@ impl App {
             self.last_window_check = Instant::now();
             self.note_window_state();
         }
+        if self.pending_toast_due() {
+            if let Some((text, _)) = self.pending_toast.take() {
+                self.toast(text, false);
+            }
+        }
         if self.toast_at.is_some_and(|t| t.elapsed() > TOAST_TIMEOUT) {
             self.toast_at = None;
             self.ui().set_toast(ss(""));
@@ -1312,10 +1331,40 @@ impl App {
     }
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
+        if error {
+            // An error while a preset loads stays up rather than be covered
+            // by its "Loaded" toast.
+            self.pending_toast = None;
+        }
         let ui = self.ui();
         ui.set_toast(ss(text.into()));
         ui.set_toast_error(error);
         self.toast_at = Some(Instant::now());
+    }
+
+    /// Whether the held-back toast can show: every plugin has loaded (or
+    /// failed) and the editor shown, if any, has had time to draw itself.
+    fn pending_toast_due(&self) -> bool {
+        let Some((_, since)) = &self.pending_toast else {
+            return false;
+        };
+        if since.elapsed() > LOADED_TOAST_MAX_WAIT {
+            return true;
+        }
+        if !self.engine_running
+            || self
+                .runtime
+                .values()
+                .any(|r| matches!(r.status, SlotStatus::Loading))
+        {
+            return false;
+        }
+        match &self.editor {
+            None => true,
+            Some(ed) => self
+                .editor_attached
+                .is_some_and(|(key, at)| key == ed.slot.0 && at.elapsed() >= LOADED_TOAST_SETTLE),
+        }
     }
 
     // =============================================================== engine
@@ -2657,6 +2706,7 @@ impl App {
                 self.set_fullscreen(fs);
             }
             HostEvent::Attached { key, .. } => {
+                self.editor_attached = Some((key, Instant::now()));
                 if self.editor.as_ref().is_some_and(|ed| ed.slot.0 == key) {
                     self.ui().set_editor_mode(ss("embedded"));
                 }
@@ -2970,7 +3020,8 @@ impl App {
         self.refresh_presets();
         self.refresh_midi_options();
         self.update_editor_ui();
-        self.toast(format!("Loaded \"{}\"", preset.name), false);
+        // Shown once it has all loaded (see `pending_toast_due`).
+        self.pending_toast = Some((format!("Loaded \"{}\"", preset.name), Instant::now()));
     }
 
     // =========================================================== text input
