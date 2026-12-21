@@ -122,7 +122,12 @@ off-screen with XComposite and forwarded synthetic input) was dropped
    cut back by the width of the strip's tab (`uncovered-x` and friends in
    `ui/main.slint`), with the editor moved inside the holder so it stays
    where it is, and the see-through tab is drawn over the editor's
-   snapshot. The holder also stops above the toast. While a sidebar, the
+   snapshot. The holder also stops above the toast. An overlay that covers
+   only part of an editor (the toast, a tip, a tab) waits to cut it until
+   the editor has been shown whole for 600 ms (`SNAPSHOT_SETTLE`), so its
+   snapshot has what it draws: an editor that opened with the toast already
+   up (a preset loaded) had no snapshot, and the strip under the toast
+   stayed empty (Xythos' bottom bar). While a sidebar, the
    fullscreen track bar, the plugin browser or a dialog is open, the holder
    is unmapped and the snapshot shows under them, so a tap outside a
    sidebar closes it rather than reaching the plugin.

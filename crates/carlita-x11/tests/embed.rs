@@ -1189,3 +1189,68 @@ fn snapshots_follow_the_editor_when_the_area_changes() {
     host.send(HostCommand::Detach { key: 90 });
     until(|| parent_of(&conn, editor) == root);
 }
+
+#[test]
+fn an_editor_that_appears_under_the_toast_is_shown_whole_first() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("no DISPLAY; skipping");
+        return;
+    }
+    let _x = X_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let main = window(&conn, root, 1100, 800, b"carlita-test-main-9");
+    conn.map_window(main).unwrap();
+    let editor = window(&conn, root, 200, 100, b"carlita-editor-91");
+    let mut hints = WmSizeHints::new();
+    hints.min_size = Some((200, 100));
+    hints.max_size = Some((200, 100));
+    hints.set_normal_hints(&conn, editor).unwrap();
+    conn.map_window(editor).unwrap();
+    conn.flush().unwrap();
+
+    // The toast is up (a preset was just loaded) and covers the bottom of
+    // where the editor goes.
+    let host = EditorHost::spawn();
+    let area = Area {
+        x: 20,
+        y: 50,
+        width: 760,
+        height: 500,
+    };
+    let above_toast = Area {
+        height: 250,
+        ..area
+    };
+    host.send(HostCommand::SetArea {
+        area,
+        uncovered: above_toast,
+    });
+    let attached_at = Instant::now();
+    host.send(HostCommand::Attach {
+        key: 91,
+        title: "carlita-editor-91".into(),
+        parent: main,
+        resizable: false,
+        slow: false,
+    });
+    wait(&host, |e| {
+        matches!(e, HostEvent::Attached { key: 91, .. }).then_some(())
+    });
+    let holder_height = || {
+        let holder = parent_of(&conn, editor);
+        conn.get_geometry(holder).unwrap().reply().unwrap().height
+    };
+    // Whole at first, so it draws itself before its snapshot is taken...
+    until(|| holder_height() == 100);
+    // ... then cut above the toast, with a snapshot of it under the toast.
+    wait(&host, |e| {
+        matches!(e, HostEvent::Snapshot { key: 91, .. }).then_some(())
+    });
+    assert!(attached_at.elapsed() >= Duration::from_millis(500));
+    // (The editor is centred: 250 to 350; the toast starts at 300.)
+    until(|| holder_height() == 50);
+
+    host.send(HostCommand::Detach { key: 91 });
+    until(|| parent_of(&conn, editor) == root);
+}

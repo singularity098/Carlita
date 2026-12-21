@@ -66,6 +66,13 @@ const POSITION_SETTLE: Duration = Duration::from_millis(120);
 /// How often to check that Wine editors still know where they are, in case
 /// a move was missed.
 const POSITION_CHECK: Duration = Duration::from_secs(1);
+/// How long an editor is shown whole, once it appears, before an overlay
+/// that covers only part of it (the toast, a hover tip, an edge strip's tab)
+/// cuts it down. The part cut off shows the editor's snapshot, which is
+/// taken as the cut starts: an editor that appeared with the toast already
+/// up (a preset loaded) had none, and one just opened had not drawn yet, so
+/// the strip under the toast stayed empty (Xythos' bottom bar, for one).
+const SNAPSHOT_SETTLE: Duration = Duration::from_millis(600);
 
 /// The part of the main window an editor may use, in physical pixels
 /// relative to the main window.
@@ -300,6 +307,11 @@ struct Embedded {
     shown: Option<(Area, Area)>,
     /// Where the UI draws the editor's last snapshot (see `place`).
     snapped: Option<Area>,
+    /// Since when the holder has shown the whole editor, at its place.
+    whole_since: Option<Instant>,
+    /// When to place it again: an overlay waits to cut it until it has been
+    /// shown whole for `SNAPSHOT_SETTLE`.
+    place_due: Option<Instant>,
     /// The size limits it was last fitted with: Carla rewrites the same
     /// `WM_NORMAL_HINTS` whenever the plugin's window changes size, and
     /// only a real change should fit the editor again.
@@ -487,6 +499,16 @@ impl Embedder {
                 .collect();
             for (key, width, height) in due {
                 self.emit(HostEvent::Resized { key, width, height });
+            }
+            let due: Vec<u64> = self
+                .embedded
+                .iter()
+                .filter(|(_, e)| e.place_due.is_some_and(|t| Instant::now() >= t))
+                .map(|(k, _)| *k)
+                .collect();
+            for key in due {
+                self.place(key);
+                let _ = self.conn.flush();
             }
             if self.fit_due.is_some_and(|t| Instant::now() >= t) {
                 self.fit_due = None;
@@ -908,6 +930,8 @@ impl Embedder {
                 embedded_at: Instant::now(),
                 shown: None,
                 snapped: None,
+                whole_since: None,
+                place_due: None,
                 limits: None,
                 fit: None,
                 requested: None,
@@ -1263,7 +1287,7 @@ impl Embedder {
                 height: h,
             }
         };
-        let part = full.intersect(&self.uncovered);
+        let mut part = full.intersect(&self.uncovered);
         // The UI draws the snapshot where the editor was when it was taken.
         // When the editor moves (the area grew or shrank: the window was
         // maximized, or snapped to a screen edge), the snapshot goes with it,
@@ -1283,12 +1307,31 @@ impl Embedder {
                 self.emit(HostEvent::SnapshotStale { key });
             }
         }
+        // Only partly covered: until the editor has been shown whole for a
+        // moment, it stays whole (over the overlay), so it has drawn itself
+        // when the snapshot under the overlay is taken.
+        let e = self.embedded.get_mut(&key).unwrap();
+        e.place_due = None;
+        if !part.is_empty() && part != full && !full.is_empty() {
+            let settled = e.shown == Some((full, full))
+                && e.whole_since.is_some_and(|t| t.elapsed() >= SNAPSHOT_SETTLE);
+            if !settled {
+                let since = if e.shown == Some((full, full)) {
+                    e.whole_since.unwrap_or_else(Instant::now)
+                } else {
+                    Instant::now()
+                };
+                e.place_due = Some(since + SNAPSHOT_SETTLE);
+                part = full;
+            }
+        }
         let e = &self.embedded[&key];
         if e.shown == Some((full, full)) && part != full && self.snapshot(key, full) {
             self.embedded.get_mut(&key).unwrap().snapped = Some(full);
         }
         if part.is_empty() {
             let e = self.embedded.get_mut(&key).unwrap();
+            e.whole_since = None;
             if e.shown.take().is_some() {
                 let holder = e.holder;
                 self.take_focus_from(holder);
@@ -1316,6 +1359,11 @@ impl Embedder {
         }
         if e.shown.is_none() {
             let _ = self.conn.map_window(e.holder);
+        }
+        if part != full {
+            e.whole_since = None;
+        } else if e.shown != Some((full, full)) || e.whole_since.is_none() {
+            e.whole_since = Some(Instant::now());
         }
         e.shown = Some((full, part));
     }
