@@ -13,8 +13,8 @@ use carlita_core::paths::AppPaths;
 use carlita_core::rig::{self, Location, Row, RowKind, Spot};
 use carlita_core::settings::{DisplaySettings, RecordFormat};
 use carlita_core::{
-    CatalogFilter, ChainSlot, PluginCatalog, PluginCategory, PluginFormat, Preset, PresetStore,
-    Rig, Settings, SlotId, TrackId, TrackMidi,
+    CatalogFilter, ChainSlot, PluginCatalog, PluginCategory, PluginDescriptor, PluginFormat,
+    Preset, PresetStore, Rig, Settings, SlotId, TrackId, TrackMidi,
 };
 use carlita_engine::{
     editor_window_title, Command, EngineConfig, EngineHandle, Event, Meters, MidiDevice,
@@ -99,6 +99,9 @@ struct Undo {
     slot: ChainSlot,
     location: Location,
     at: Instant,
+    /// The plugin that took `slot`'s place, when it was replaced rather
+    /// than removed: Undo swaps them back.
+    replaced_by: Option<SlotId>,
 }
 
 pub struct App {
@@ -119,6 +122,8 @@ pub struct App {
     drop_row: Option<usize>,
     /// Where the next plugin picked in the browser goes.
     add_target: Option<Location>,
+    /// The plugin the next plugin picked in the browser replaces.
+    replace_target: Option<SlotId>,
     /// The plugin last shown for each track, shown again when the track is
     /// picked in the track bar.
     track_selection: HashMap<TrackId, SlotId>,
@@ -335,6 +340,7 @@ impl App {
             selected: None,
             editor: None,
             undo: None,
+            replace_target: None,
             engine: EngineHandle::spawn(),
             engine_running: false,
             start_pending: None,
@@ -546,6 +552,8 @@ impl App {
             .set_bypass(SlotId(id as u64), b));
         on!(ui, on_remove_slot, |a, id: i32| a
             .remove_slot(SlotId(id as u64)));
+        on!(ui, on_replace_slot, |a, id: i32| a
+            .open_replace(SlotId(id as u64)));
         on!(ui, on_drag_hover, |a, row: i32, y: f32| a
             .drag_hover(row as usize, y));
         on!(ui, on_drag_drop, |a, row: i32| a.drag_drop(row as usize));
@@ -2044,8 +2052,20 @@ impl App {
 
     fn open_browser(&mut self, target: Option<Location>) {
         self.add_target = target;
+        self.replace_target = None;
+        self.ui().set_browser_title(ss("Add plugin"));
         self.refresh_browser();
         self.ui().set_browser_open(true);
+    }
+
+    /// Opens the browser to pick a plugin that takes `id`'s place.
+    fn open_replace(&mut self, id: SlotId) {
+        let Some(name) = self.rig.get(id).map(|s| s.name.clone()) else {
+            return;
+        };
+        self.open_browser(None);
+        self.replace_target = Some(id);
+        self.ui().set_browser_title(ss(format!("Replace {name}")));
     }
 
     fn add_plugin(&mut self, key: &str) {
@@ -2055,6 +2075,10 @@ impl App {
         self.ui().set_browser_open(false);
         if !self.engine_running {
             self.toast("The audio engine is not running", true);
+            return;
+        }
+        if let Some(old) = self.replace_target.take() {
+            self.replace_slot(old, desc);
             return;
         }
         let slot = self.rig.new_slot(desc);
@@ -2093,15 +2117,69 @@ impl App {
             slot,
             location,
             at: Instant::now(),
+            replaced_by: None,
         });
         self.rig_changed();
         self.refresh_midi_options();
+    }
+
+    /// Puts a new plugin made from `desc` where `old` is, in one step, and
+    /// shows it. Undo puts `old` back.
+    fn replace_slot(&mut self, old: SlotId, desc: PluginDescriptor) {
+        let new = self.rig.new_slot(desc);
+        let id = new.id;
+        let new_name = new.name.clone();
+        let load = load_of(&new, &self.catalog);
+        let Some(old_slot) = self.swap_slot(old, new) else {
+            return;
+        };
+        let Some(location) = self.rig.locate(id) else {
+            return;
+        };
+        self.engine.send(Command::AddPlugin { load });
+        self.ui()
+            .set_undo_text(ss(format!("Replaced {} with {new_name}", old_slot.name)));
+        self.undo = Some(Undo {
+            slot: old_slot,
+            location,
+            at: Instant::now(),
+            replaced_by: Some(id),
+        });
+        self.rig_changed();
+        self.refresh_midi_options();
+        self.select(Some(id));
+        self.ui().invoke_close_left();
+    }
+
+    /// Puts `new` in `old`'s place in the rig and unloads `old` (the caller
+    /// loads `new`). Returns `old`'s slot.
+    fn swap_slot(&mut self, old: SlotId, new: ChainSlot) -> Option<ChainSlot> {
+        self.rig.get(old)?;
+        if self.selected == Some(old) {
+            self.select(None);
+        }
+        self.runtime.remove(&old);
+        self.mappings.retain(|m| m.slot != old);
+        self.runtime.insert(new.id, SlotRuntime::default());
+        let place = self.rig.get_mut(old)?;
+        let old_slot = std::mem::replace(place, new);
+        self.engine.send(Command::RemovePlugin { slot: old });
+        Some(old_slot)
     }
 
     fn undo_remove(&mut self) {
         let Some(u) = self.undo.take() else { return };
         self.ui().set_undo_text(ss(""));
         let load = load_of(&u.slot, &self.catalog);
+        if let Some(new) = u.replaced_by.filter(|&n| self.rig.get(n).is_some()) {
+            let id = u.slot.id;
+            self.swap_slot(new, u.slot);
+            self.engine.send(Command::AddPlugin { load });
+            self.rig_changed();
+            self.refresh_midi_options();
+            self.select(Some(id));
+            return;
+        }
         self.runtime.insert(u.slot.id, SlotRuntime::default());
         let loc = self.rig.insert(u.location, u.slot);
         self.view_track = loc.track;

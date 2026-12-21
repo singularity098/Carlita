@@ -6,6 +6,7 @@ import { LineEdit } from "std-widgets.slint";
 import { ListView } from "scrollview.slint";
 
 export component PluginBrowser inherits Rectangle {
+    in property <string> title: "Add plugin";
     in property <[PluginItem]> plugins;
     in property <[string]> formats;
     in property <[string]> categories;
@@ -73,7 +74,7 @@ export component PluginBrowser inherits Rectangle {
                 HorizontalLayout {
                     spacing: 10px;
                     Text {
-                        text: "Add plugin";
+                        text: root.title;
                         font-size: Theme.font-title;
                         color: Theme.text;
                         vertical-alignment: center;

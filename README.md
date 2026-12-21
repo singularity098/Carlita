@@ -25,8 +25,9 @@ touchscreen.
   While picking, each input lights up when it hears something, and each
   MIDI device when it sends something, and the options set how many inputs
   the interface has.
-* Add, remove (with Undo), drag to reorder, split and bypass plugins while
-  audio keeps running. Each track has its own volume and Mute, and **Flip**
+* Add, remove or replace (with Undo), drag to reorder, split and bypass
+  plugins while audio keeps running. Replace swaps a plugin for another one
+  picked in the browser, in the same place in the chain. Each track has its own volume and Mute, and **Flip**
   (next to Mute) turns every plugin on the track that's on off, and every
   bypassed one on, so one tap swaps between two plugins.
 * The plugin browser searches by name and filters by favorites, format,

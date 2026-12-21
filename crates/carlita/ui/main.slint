@@ -393,6 +393,8 @@ export component MainWindow inherits Window {
 
     // Browser.
     in-out property <bool> browser-open;
+    // "Add plugin", or "Replace …" when the pick replaces a plugin.
+    in property <string> browser-title: "Add plugin";
     in property <[PluginItem]> browser-plugins;
     in property <[string]> browser-formats;
     in property <[string]> browser-categories;
@@ -427,6 +429,7 @@ export component MainWindow inherits Window {
     callback toggle-bypass(int, bool);
     callback flip-bypass;
     callback remove-slot(int);
+    callback replace-slot(int);
     callback drag-hover(int, length);
     callback drag-drop(int);
     callback split-slot(int);
@@ -865,6 +868,7 @@ export component MainWindow inherits Window {
         toggle-bypass(id, b) => { root.toggle-bypass(id, b); }
         flip-bypass => { root.flip-bypass(); }
         remove(id) => { root.remove-slot(id); }
+        replace(id) => { root.replace-slot(id); }
         drag-hover(row, y) => { root.drag-hover(row, y); }
         drag-drop(row) => { root.drag-drop(row); }
         split(id) => { root.split-slot(id); }
@@ -1037,6 +1041,7 @@ export component MainWindow inherits Window {
 
     // ------------------------------------------------------------- overlays
     if root.browser-open: PluginBrowser {
+        title: root.browser-title;
         plugins: root.browser-plugins;
         formats: root.browser-formats;
         categories: root.browser-categories;

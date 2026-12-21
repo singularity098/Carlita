@@ -191,6 +191,7 @@ component ChainRow inherits Rectangle {
     callback select(int);
     callback toggle-bypass(int, bool);
     callback remove(int);
+    callback replace(int);
     callback drag-moved(int, length);
     callback drag-released(int, length);
     callback split(int);
@@ -339,6 +340,32 @@ component ChainRow inherits Rectangle {
                     text: "Remove " + root.item.name + " (Undo brings it back)";
                     hover: remove-touch.has-hover;
                     pressed: remove-touch.pressed;
+                }
+            }
+
+            // Swap this plugin for another one in the same place.
+            replace-button := Rectangle {
+                width: 44px;
+                height: Theme.touch;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius;
+                background: replace-touch.pressed ? Theme.surface-3 : transparent;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 22px;
+                    height: 22px;
+                    line: Icons.swap-line;
+                    weight: 1.8;
+                    tint: replace-touch.pressed || replace-touch.has-hover ? Theme.text : Theme.text-faint;
+                }
+                replace-touch := TouchArea {
+                    clicked => { root.replace(root.item.id); }
+                }
+                Tip {
+                    text: "Replace " + root.item.name + " with another plugin in the same place (Undo brings it back)";
+                    hover: replace-touch.has-hover;
+                    pressed: replace-touch.pressed;
                 }
             }
 
@@ -734,6 +761,7 @@ export component ChainPanel inherits Rectangle {
     // Every plugin on the track: on ones off, off ones on.
     callback flip-bypass;
     callback remove(int);
+    callback replace(int);
     // Row dragged, and the y of its centre in the list.
     callback drag-hover(int, length);
     callback drag-drop(int);
@@ -953,6 +981,7 @@ export component ChainPanel inherits Rectangle {
                         select(id) => { root.select(id); }
                         toggle-bypass(id, b) => { root.toggle-bypass(id, b); }
                         remove(id) => { root.remove(id); }
+                        replace(id) => { root.replace(id); }
                         split(id) => { root.split(id); }
                         drag-moved(idx, dy) => {
                             root.drag-index = idx;
@@ -1014,7 +1043,7 @@ export component ChainPanel inherits Rectangle {
                 }
                 BigButton {
                     text: "Undo";
-                    tip: "Put the removed plugin back";
+                    tip: "Put the removed or replaced plugin back";
                     primary: true;
                     clicked => { root.undo(); }
                 }
