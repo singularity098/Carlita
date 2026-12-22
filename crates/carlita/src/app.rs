@@ -195,6 +195,9 @@ pub struct App {
     bars: MeterBars<6>,
     /// The DSP load and latency texts last shown, and when.
     meter_texts: ((String, String), Instant),
+    /// The sample rate and buffer size the engine last reported, since when,
+    /// and whether the Audio page shows them (`show_format`).
+    format: ((u32, u32), Instant, bool),
     /// Port names of the hardware inputs tracks can take, in order.
     hw_inputs: Vec<String>,
     /// MIDI devices tracks can take.
@@ -392,6 +395,7 @@ impl App {
             meters: Meters::default(),
             bars: MeterBars::new(),
             meter_texts: (Default::default(), Instant::now()),
+            format: ((0, 0), Instant::now(), true),
             hw_inputs: Vec::new(),
             midi_devices: Vec::new(),
             merged_midi: false,
@@ -1492,6 +1496,7 @@ impl App {
             } => {
                 self.engine_running = true;
                 self.engine_driver = driver.clone();
+                self.format = ((0, 0), Instant::now(), true);
                 let ui = self.ui();
                 let o = ui.global::<Options>();
                 o.set_engine_running(true);
@@ -1523,6 +1528,7 @@ impl App {
             }
             Event::StartFailed(err) => {
                 self.engine_running = false;
+                self.ui().global::<Options>().set_server_buffer(0);
                 self.engine_driver.clear();
                 self.drop_recorder();
                 self.refresh_recording();
@@ -1551,6 +1557,7 @@ impl App {
             }
             Event::Stopped => {
                 self.engine_running = false;
+                self.ui().global::<Options>().set_server_buffer(0);
                 self.engine_driver.clear();
                 self.drop_recorder();
                 self.refresh_recording();
@@ -1702,6 +1709,32 @@ impl App {
         }
     }
 
+    /// Shows the rate and buffer size the engine really runs at once they
+    /// have held for a second. PipeWire answers with what was asked for until
+    /// the engine has run, and may then run another buffer size (its settings
+    /// or another app force one). The Audio page then says so instead of
+    /// offering a size that does nothing.
+    fn show_format(&mut self, rate: u32, frames: u32) {
+        if !self.engine_running || rate == 0 || frames == 0 {
+            return;
+        }
+        if self.format.0 != (rate, frames) {
+            self.format = ((rate, frames), Instant::now(), false);
+        }
+        if self.format.2 || self.format.1.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.format.2 = true;
+        let forced = is_jack(&self.engine_driver) && frames != self.settings.audio.buffer_size;
+        let ui = self.ui();
+        let o = ui.global::<Options>();
+        o.set_engine_status(ss(format!(
+            "{} · {rate} Hz · {frames} frames",
+            self.engine_driver
+        )));
+        o.set_server_buffer(if forced { frames as i32 } else { 0 });
+    }
+
     fn on_meters(&mut self, m: Meters) {
         let ui = self.ui();
         // The chain panel shows the selected track's inputs.
@@ -1725,6 +1758,7 @@ impl App {
             track[1],
         ]);
         self.show_signals(&m.hardware_inputs);
+        self.show_format(m.sample_rate as u32, m.buffer_size);
         let load = format!("{:.0}%", m.dsp_load);
         let latency = format!("{:.1} ms", m.total_latency_ms());
         // Only when they change, and a few times a second at most: the load
@@ -3499,7 +3533,7 @@ impl App {
         let o = ui.global::<Options>();
         let a = &self.settings.audio;
         o.set_driver(ss(&a.driver));
-        o.set_server_rate(a.driver.to_ascii_lowercase().starts_with("jack"));
+        o.set_server_rate(is_jack(&a.driver));
         o.set_device(ss(&a.device));
         o.set_input(ss(if a.input_client.is_empty() {
             "system"
@@ -3815,6 +3849,11 @@ fn midi_name(id: &str) -> String {
         .find(|s| !s.is_empty())
         .unwrap_or(port)
         .to_string()
+}
+
+/// Whether the audio driver is a JACK server's (also PipeWire's).
+fn is_jack(driver: &str) -> bool {
+    driver.to_ascii_lowercase().starts_with("jack")
 }
 
 /// Which of the MIDI devices tracks can take (JACK port names as `(id,

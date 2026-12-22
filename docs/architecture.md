@@ -155,7 +155,8 @@
   starts) and never asks for another, which could make PipeWire switch the
   interface; the buffer size is requested (not forced, so other apps such as
   a DAW can share the interface) with `PIPEWIRE_LATENCY` for Carla's own
-  client.
+  client. When the server runs another size (`node.force-quantum`, a plain
+  JACK server), the Audio page shows that size instead of offering one.
 
 ## Status against the requirements
 

@@ -204,6 +204,14 @@ fn rig_on_jack() {
             _ => unreachable!(),
         };
         assert_eq!(inputs[0], "capture_1", "{inputs:?}");
+        // The size the server runs at is reported, also when it is not the
+        // one asked for.
+        let frames = jc.buffer_size();
+        wait_for(
+            &engine,
+            "the server's buffer size",
+            |e| matches!(e, Event::Meters(m) if m.buffer_size == frames),
+        );
 
         // Track 1 takes inputs 1+2 through a gain; track 2 takes input 3.
         let layout = RigLayout {

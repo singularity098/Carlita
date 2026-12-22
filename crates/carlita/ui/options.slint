@@ -63,6 +63,8 @@ export global Options {
     in property <bool> server-rate;
     in property <[string]> buffer-sizes: ["32", "64", "128", "256", "512", "1024"];
     in property <string> buffer-size;
+    // The size the audio server runs instead of the picked one (0 = the picked one).
+    in property <int> server-buffer;
     in property <bool> isolate-plugins;
     in property <bool> single-client;
     // Where the selected plugin runs, whatever isolate-plugins says.
@@ -334,7 +336,14 @@ component AudioPage inherits VerticalLayout {
         picked(v) => { Options.set-sample-rate(v); }
     }
     SectionTitle { text: "BUFFER SIZE"; }
-    Dropdown {
+    if Options.server-buffer > 0: Text {
+        text: "Set to " + Options.server-buffer + " by JACK, PipeWire's settings or another app, so Carlita cannot change it (it asks for " + Options.buffer-size + ").";
+        color: Theme.text-dim;
+        font-size: Theme.font-small;
+        font-weight: Theme.regular;
+        wrap: word-wrap;
+    }
+    if Options.server-buffer == 0: Dropdown {
         options: Options.buffer-sizes;
         selected: Options.buffer-size;
         tip: "Frames per audio block. Smaller is less latency but more CPU; raise it if you hear crackles.";
