@@ -2,7 +2,7 @@
 
 use crate::carla::{self, Host, RawCallback};
 use crate::hidden::HiddenDisplay;
-use crate::jack_side::JackSide;
+use crate::jack_side::{without_monitors, JackSide};
 use crate::types::*;
 use crate::xrun_log::XrunLog;
 use carla_sys as sys;
@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(16);
 const METER_INTERVAL: Duration = Duration::from_millis(33);
 const CONNECT_DELAY: Duration = Duration::from_millis(400);
-/// PipeWire's per-client settings for libjack. Carlita sets the first two for
-/// its own client while the engine starts; if the user set any of them, it
-/// leaves them alone.
-const PW_ENV: [&str; 3] = ["PIPEWIRE_LATENCY", "PIPEWIRE_RATE", "PIPEWIRE_QUANTUM"];
+/// PipeWire's per-client settings for libjack that give a buffer size.
+/// Carlita sets the first for its own client while the engine starts; if the
+/// user set either, it leaves them alone.
+const PW_ENV: [&str; 2] = ["PIPEWIRE_LATENCY", "PIPEWIRE_QUANTUM"];
 /// Carla's internal stereo gain at unity: a pass-through placeholder for
 /// plugins that failed to load or crashed, so their path keeps sounding, and
 /// the bus that meters the rig input, the rig output and each track.
@@ -791,17 +791,26 @@ impl Engine {
         let pw_request = config.driver.eq_ignore_ascii_case("jack")
             && PW_ENV.iter().all(|v| std::env::var_os(v).is_none());
         if pw_request {
-            // When libjack is PipeWire's, these ask for the buffer size and
-            // sample rate for our client; real JACK ignores them. They are
-            // requests, not PIPEWIRE_QUANTUM: that forces the quantum and
-            // rate on the whole graph, the interface and the desktop's sink
-            // with it, and fighting another app's request (a DAW's) over a
-            // forced rate could stall the interface for every app.
-            std::env::set_var(
-                "PIPEWIRE_LATENCY",
-                format!("{}/{}", config.buffer_size, config.sample_rate),
-            );
-            std::env::set_var("PIPEWIRE_RATE", format!("1/{}", config.sample_rate));
+            // When libjack is PipeWire's, this asks for the buffer size for
+            // our client; real JACK ignores it. It is a request, not
+            // PIPEWIRE_QUANTUM: that forces the quantum and rate on the
+            // whole graph, the interface and the desktop's sink with it.
+            // The sample rate is the server's, as with real JACK: asking for
+            // another (PIPEWIRE_RATE) made PipeWire switch the interface when
+            // its settings allow more than one. The size is in frames at the
+            // rate the server runs at, which Carla also takes as its rate
+            // until its client runs.
+            let rate = self
+                .jack
+                .as_ref()
+                .and_then(|j| {
+                    if config.auto_connect {
+                        j.connect_meters(&config.input_client);
+                    }
+                    j.running_rate()
+                })
+                .unwrap_or(config.sample_rate);
+            std::env::set_var("PIPEWIRE_LATENCY", format!("{}/{rate}", config.buffer_size));
         }
 
         self.internal.clear();
@@ -818,8 +827,8 @@ impl Engine {
         std::env::remove_var(PATCHBAY_OUTS_ENV);
         if pw_request {
             // Only Carla's own client asks. Left set, every plugin bridge and
-            // a restarted Carlita would inherit the values (and a restart
-            // would keep them even after the options changed).
+            // a restarted Carlita would inherit it (and a restart would
+            // keep it even after the options changed).
             for v in PW_ENV {
                 std::env::remove_var(v);
             }
@@ -1620,12 +1629,20 @@ impl Engine {
 
     /// The hardware input channels, in order.
     fn hardware_inputs(&self) -> Vec<(u32, u32)> {
-        let group = if self.multi {
-            self.device_client(&self.config.input_client)
-        } else {
-            self.internal.client_id(GROUP_AUDIO_IN)
+        if !self.multi {
+            return self
+                .internal
+                .client_id(GROUP_AUDIO_IN)
+                .map_or_else(Vec::new, |g| self.endpoints(g, false, true));
+        }
+        let Some(g) = self.device_client(&self.config.input_client) else {
+            return Vec::new();
         };
-        group.map_or_else(Vec::new, |g| self.endpoints(g, false, true))
+        let ports = self.external.ports_of(g, |h| is_audio(h) && !is_input(h));
+        without_monitors(ports, |(_, name)| name)
+            .into_iter()
+            .map(|(p, _)| (g, p))
+            .collect()
     }
 
     /// The hardware output channels, in order.

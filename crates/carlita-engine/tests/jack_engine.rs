@@ -40,14 +40,14 @@ impl jack::ProcessHandler for Device {
 
 type Levels = Arc<Vec<AtomicU32>>;
 
+/// Besides its inputs, the device has two monitors of its playback side, as
+/// PipeWire gives an interface.
 fn open_device(inputs: usize) -> Option<(jack::AsyncClient<(), Device>, Levels)> {
     let (client, _) = Client::new(DEVICE, ClientOptions::NO_START_SERVER).ok()?;
     let outs = (0..inputs)
-        .map(|k| {
-            client
-                .register_port(&format!("capture_{}", k + 1), AudioOut::default())
-                .unwrap()
-        })
+        .map(|k| format!("capture_{}", k + 1))
+        .chain((0..2).map(|k| format!("monitor_{}", k + 1)))
+        .map(|name| client.register_port(&name, AudioOut::default()).unwrap())
         .collect();
     let ins = (0..2)
         .map(|k| {
@@ -175,14 +175,17 @@ fn rig_on_jack() {
             single_client: single,
             input_client: DEVICE.into(),
             output_client: DEVICE.into(),
-            sample_rate: 48_000,
+            sample_rate: 44_100,
             buffer_size: 256,
             ..Default::default()
         }));
         match wait_for(&engine, "start", |e| {
             matches!(e, Event::Started { .. } | Event::StartFailed(_))
         }) {
-            Event::Started { .. } => {}
+            // At the server's rate, whatever the settings ask for.
+            Event::Started { sample_rate, .. } => {
+                assert_eq!(sample_rate as u32, jc.sample_rate());
+            }
             other => panic!("engine did not start: {other:?}"),
         }
         let inputs = match wait_for(
@@ -242,6 +245,13 @@ fn rig_on_jack() {
                 )
             })
         });
+        // The device's monitors are not inputs.
+        assert!(
+            !connections(jc)
+                .iter()
+                .any(|(a, _)| a.starts_with(&format!("{DEVICE}:monitor_"))),
+            "a monitor port is wired"
+        );
         let names = clients(jc);
         assert!(
             !names.iter().any(|c| c.starts_with("Carlita.in-")),

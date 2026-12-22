@@ -15,6 +15,7 @@ use jack::{AudioIn, Client, ClientOptions, Control, PortFlags, ProcessScope};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The meter client's name. "Carlita." keeps it out of the device lists.
 pub const METER_CLIENT: &str = "Carlita.meters";
@@ -27,6 +28,7 @@ const MIDI: &str = "8 bit raw midi";
 struct Meter {
     ports: Vec<jack::Port<AudioIn>>,
     peaks: Arc<Vec<AtomicU32>>,
+    cycles: Arc<AtomicU32>,
 }
 
 impl jack::ProcessHandler for Meter {
@@ -36,6 +38,7 @@ impl jack::ProcessHandler for Meter {
             // Positive floats order like their bits.
             peak.fetch_max(p.to_bits(), Ordering::Relaxed);
         }
+        self.cycles.fetch_add(1, Ordering::Relaxed);
         Control::Continue
     }
 }
@@ -69,6 +72,8 @@ pub struct JackSide {
     meter_ports: Vec<String>,
     peaks: Arc<Vec<AtomicU32>>,
     changed: Arc<AtomicBool>,
+    /// Audio cycles the meter has run.
+    cycles: Arc<AtomicU32>,
 }
 
 impl JackSide {
@@ -91,6 +96,7 @@ impl JackSide {
         let meter_ports = ports.iter().map(|p| p.name().unwrap_or_default()).collect();
         let peaks: Arc<Vec<AtomicU32>> = Arc::new((0..n).map(|_| AtomicU32::new(0)).collect());
         let changed = Arc::new(AtomicBool::new(true));
+        let cycles = Arc::new(AtomicU32::new(0));
         let client = client
             .activate_async(
                 Notify {
@@ -99,6 +105,7 @@ impl JackSide {
                 Meter {
                     ports,
                     peaks: peaks.clone(),
+                    cycles: cycles.clone(),
                 },
             )
             .map_err(|e| format!("could not start the meter client: {e}"))?;
@@ -107,7 +114,36 @@ impl JackSide {
             meter_ports,
             peaks,
             changed,
+            cycles,
         })
+    }
+
+    /// Wires the meter to `device`'s inputs, so that it runs in the same
+    /// graph as the hardware (under PipeWire each interface has its own).
+    pub fn connect_meters(&self, device: &str) {
+        for (from, to) in self.hardware_inputs(device).iter().zip(&self.meter_ports) {
+            if !self.connections(from).contains(to) {
+                self.connect(from, to);
+            }
+        }
+    }
+
+    /// The sample rate the audio server runs at, or None when it does not
+    /// run the meter within half a second. PipeWire only tells a client once
+    /// it has run; before, it answers with what its settings ask for.
+    pub fn running_rate(&self) -> Option<u32> {
+        let from = self.cycles.load(Ordering::Relaxed);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(Duration::from_millis(10));
+            // A little while, for a change of rate to come through.
+            if start.elapsed() >= Duration::from_millis(100)
+                && self.cycles.load(Ordering::Relaxed).wrapping_sub(from) >= 4
+            {
+                return Some(self.c().sample_rate()).filter(|r| *r > 0);
+            }
+        }
+        None
     }
 
     fn c(&self) -> &Client {
@@ -232,11 +268,30 @@ fn device_ports(client: &Client, device: &str, outputs: bool, ty: &str) -> Vec<S
     } else {
         PortFlags::IS_INPUT
     };
-    client
+    let ports = client
         .ports(None, Some(ty), flags)
         .into_iter()
         .filter(|p| client_of(p) == Some(device))
-        .collect()
+        .collect();
+    if outputs {
+        without_monitors(ports, |p| p.split_once(':').map_or(p, |(_, n)| n))
+    } else {
+        ports
+    }
+}
+
+/// Leaves a device's monitor ports out of its outputs. PipeWire gives an
+/// interface's playback side outputs that repeat what is played
+/// ("monitor_1", "monitor_AUX0", "monitor_FL"), in the same JACK client as
+/// its inputs when both sides have the same name. They are not hardware
+/// inputs, and a track taking one would hear itself. A client with nothing
+/// but monitors (a sink picked as the input device on purpose) keeps them.
+pub(crate) fn without_monitors<T>(ports: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
+    let monitor = |p: &T| name(p).starts_with("monitor_");
+    if ports.iter().all(monitor) {
+        return ports;
+    }
+    ports.into_iter().filter(|p| !monitor(p)).collect()
 }
 
 /// Sorts "audio-in10" after "audio-in9".
@@ -249,6 +304,21 @@ fn natural_key(name: &str) -> (String, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_monitor_ports_out() {
+        let pick = |v: &[&'static str]| without_monitors(v.to_vec(), |p| p);
+        assert_eq!(
+            pick(&["capture_1", "capture_2", "monitor_1", "monitor_AUX1"]),
+            ["capture_1", "capture_2"]
+        );
+        // A sink picked on purpose has nothing else.
+        assert_eq!(
+            pick(&["monitor_FL", "monitor_FR"]),
+            ["monitor_FL", "monitor_FR"]
+        );
+        assert!(pick(&[]).is_empty());
+    }
 
     #[test]
     fn orders_ports_naturally() {

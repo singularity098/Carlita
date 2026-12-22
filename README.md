@@ -63,8 +63,8 @@ touchscreen.
   ones are skipped. The System page can look again, or do a full rescan of
   every plugin from scratch. It also sets the plugin format order, and quits or
   restarts Carlita or the computer. The Audio page picks the driver, devices,
-  input channels, sample rate and buffer size, and shows DSP load, latency and
-  xruns (with a reset).
+  input channels, sample rate (JACK and PipeWire set their own) and buffer
+  size, and shows DSP load, latency and xruns (with a reset).
 * A flat dark look and a choice of themes (Display options).
 * Each plugin can run in its own process (Audio options → Isolate plugins,
   or per plugin), so a crashing plugin is swapped for a pass-through and the

@@ -59,6 +59,8 @@ export global Options {
     in property <string> input-count: "All";
     in property <[string]> sample-rates: ["44100", "48000", "88200", "96000"];
     in property <string> sample-rate;
+    // The audio server sets the rate (JACK, PipeWire), so it is not offered.
+    in property <bool> server-rate;
     in property <[string]> buffer-sizes: ["32", "64", "128", "256", "512", "1024"];
     in property <string> buffer-size;
     in property <bool> isolate-plugins;
@@ -318,7 +320,14 @@ component AudioPage inherits VerticalLayout {
         picked(v) => { Options.set-input-count(v); }
     }
     SectionTitle { text: "SAMPLE RATE"; }
-    Dropdown {
+    if Options.server-rate: Text {
+        text: "Set by JACK or PipeWire: Carlita runs at the rate it finds, shown at the top while the engine runs.";
+        color: Theme.text-dim;
+        font-size: Theme.font-small;
+        font-weight: Theme.regular;
+        wrap: word-wrap;
+    }
+    if !Options.server-rate: Dropdown {
         options: Options.sample-rates;
         selected: Options.sample-rate;
         tip: "Samples per second. Higher rates cost more CPU.";

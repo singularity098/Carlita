@@ -12,6 +12,7 @@ pub struct AudioSettings {
     pub driver: String,
     /// Device name for drivers that have devices (ALSA, PulseAudio).
     pub device: String,
+    /// Not under JACK or PipeWire, which set their own.
     pub sample_rate: u32,
     pub buffer_size: u32,
     /// Run every plugin in its own bridge process so a crashing plugin cannot

@@ -3499,6 +3499,7 @@ impl App {
         let o = ui.global::<Options>();
         let a = &self.settings.audio;
         o.set_driver(ss(&a.driver));
+        o.set_server_rate(a.driver.to_ascii_lowercase().starts_with("jack"));
         o.set_device(ss(&a.device));
         o.set_input(ss(if a.input_client.is_empty() {
             "system"

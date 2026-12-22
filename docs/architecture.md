@@ -144,13 +144,18 @@
   not load the AppImage's bundled libraries.
 * **Audio I/O.** Under JACK or PipeWire, the "input device" is the JACK
   client whose outputs are the input channels tracks pick from, and the
-  "output device" the client the output bus feeds. The default is the
+  "output device" the client the output bus feeds. The monitor ports
+  PipeWire adds to a device's playback side are left out of the inputs,
+  unless the device has nothing else. The default is the
   physical `system` ports. The MIDI devices tracks pick from are the ports
-  of `system`, PipeWire's `Midi-Bridge` and a2jmidid's `a2j`. Sample rate
-  and buffer size are requested (not forced, so other apps such as a DAW can
-  share the interface) with `PIPEWIRE_LATENCY` and `PIPEWIRE_RATE` for
-  Carla's own client under PipeWire, or
-  passed to the driver under ALSA. A plain JACK server sets its own values.
+  of `system`, PipeWire's `Midi-Bridge` and a2jmidid's `a2j`. Under
+  ALSA, sample rate and buffer size are passed to the driver. A plain JACK
+  server sets both. Under PipeWire, Carlita takes the rate the graph runs at
+  (read by `Carlita.meters`, which is wired to the interface before Carla
+  starts) and never asks for another, which could make PipeWire switch the
+  interface; the buffer size is requested (not forced, so other apps such as
+  a DAW can share the interface) with `PIPEWIRE_LATENCY` for Carla's own
+  client.
 
 ## Status against the requirements
 
