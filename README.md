@@ -59,7 +59,9 @@ touchscreen.
   **hidden display** (Display options, per plugin): the plugin runs on an Xvfb
   of its own, and Carlita shows a magnified copy of its editor and passes taps,
   clicks and the wheel on to it. This needs `Xvfb` (package `xvfb`).
-* The System page rescans plugins, sets the plugin format order, and quits or
+* New and updated plugins are found at startup, in the background; unchanged
+  ones are skipped. The System page can look again, or do a full rescan of
+  every plugin from scratch. It also sets the plugin format order, and quits or
   restarts Carlita or the computer. The Audio page picks the driver, devices,
   input channels, sample rate and buffer size, and shows DSP load, latency and
   xruns (with a reset).
@@ -171,9 +173,10 @@ installed.
 
 Files are stored in `~/.config/carlita/settings.json`,
 `~/.local/share/carlita/presets/*.json` and `~/.cache/carlita/plugins.json`
-(next to `scan.log`, which says what the last plugin scan found and why
-plugins failed). Recording projects go in `~/Music/Carlita` (the XDG music
-folder) unless another folder is picked in options → Record.
+(next to `scan.log`, which says what the last plugin scan that had anything
+to do found, and why plugins failed). Recording projects go in
+`~/Music/Carlita` (the XDG music folder) unless another folder is picked in
+options → Record.
 
 Carlita opens its window through X11 (XWayland on a Wayland desktop), since
 plugin editors are X11 windows and are shown inside it by reparenting.

@@ -4,8 +4,11 @@
 //! a timeout, so a plugin that crashes or hangs while being scanned cannot
 //! take the app down; it is simply reported as failed.
 
+use crate::catalog::PluginCatalog;
 use crate::plugin::{PluginCategory, PluginDescriptor, PluginFormat};
+use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -364,8 +367,7 @@ pub fn probe(
         }
     }
     let output = String::from_utf8_lossy(&output);
-    let filename = if target.starts_with(':') { "" } else { target };
-    let plugins = parse_discovery_output(format, filename, &output);
+    let plugins = parse_discovery_output(format, probed_filename(target), &output);
     if plugins.is_empty() {
         let err = output
             .lines()
@@ -374,6 +376,15 @@ pub fn probe(
         ProbeResult::Failed(err.to_string(), error_text())
     } else {
         ProbeResult::Ok(plugins)
+    }
+}
+
+/// The `filename` of the plugins found by probing `target`.
+fn probed_filename(target: &str) -> &str {
+    if target.starts_with(':') {
+        ""
+    } else {
+        target
     }
 }
 
@@ -397,27 +408,155 @@ pub struct ScanProgress {
     pub current: String,
 }
 
-/// Outcome of a full scan.
+/// One plugin file (or bundle, or everything of a format scanned at once) a
+/// scan probed, remembered so a quick scan can tell whether it has changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScannedFile {
+    pub format: PluginFormat,
+    /// The path, or ":all".
+    pub target: String,
+    /// The state of the files on disk when they were probed (see [`stamp`]).
+    pub stamp: u64,
+    /// Why no plugin could be read from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The last lines the failed probe printed, for the scan log.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error_output: String,
+}
+
+/// Outcome of a scan.
 #[derive(Debug, Default)]
 pub struct ScanReport {
+    /// Every plugin there is, those of unchanged files included.
     pub plugins: Vec<PluginDescriptor>,
+    /// Every file there is, for the next quick scan.
+    pub files: Vec<ScannedFile>,
+    /// What this scan probed and could not read.
     pub failures: Vec<(String, String)>,
+    /// Whether anything was probed, or has gone since the last scan.
+    pub changed: bool,
     /// A readable account of the scan: the folders searched, and what each
     /// probe found or why it failed (with its error output).
     pub log: String,
 }
 
-/// Scans all formats. `progress` is called before each probe.
-pub fn scan_all(
+/// Where Carla looks for LV2 bundles.
+fn lv2_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    match std::env::var_os("LV2_PATH").filter(|v| !v.is_empty()) {
+        Some(v) => std::env::split_paths(&v)
+            .map(|p| match p.strip_prefix("~") {
+                Ok(rest) => home.join(rest),
+                Err(_) => p,
+            })
+            .collect(),
+        None => vec![
+            home.join(".lv2"),
+            "/usr/lib/lv2".into(),
+            "/usr/local/lib/lv2".into(),
+        ],
+    }
+}
+
+/// A number that changes when the files behind a scan target do: a hash of
+/// their paths, sizes and modification times. Nothing is opened, so this
+/// takes microseconds per plugin. Symlinks are followed, since yabridge's
+/// folders link to the Windows plugins.
+fn stamp(discovery_tool: &Path, format: PluginFormat, target: &str, lv2: &[PathBuf]) -> u64 {
+    let mut files = Vec::new();
+    let path = Path::new(target);
+    match format {
+        // Carla's own plugins are built into the scanner.
+        PluginFormat::Internal => files.push(discovery_tool.to_path_buf()),
+        // The files directly in each bundle: its descriptions and binaries.
+        PluginFormat::Lv2 => {
+            for root in lv2 {
+                collect_files(root, 1, &mut files);
+            }
+        }
+        _ if path.is_dir() => collect_files(path, 8, &mut files),
+        _ => {
+            files.push(path.to_path_buf());
+            // The Windows plugin yabridge keeps beside its own library.
+            files.push(path.with_extension("dll"));
+            files.push(path.with_extension("clap-win"));
+        }
+    }
+    // The order of a folder's entries is not fixed.
+    files.sort();
+
+    // FNV-1a: unlike the standard library's hasher, the same in every build.
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut add = |bytes: &[u8]| {
+        for b in bytes {
+            hash = (hash ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for f in files {
+        let Ok(meta) = std::fs::metadata(&f) else {
+            continue;
+        };
+        // The AppImage is mounted somewhere else on every launch.
+        if format != PluginFormat::Internal {
+            add(f.as_os_str().as_encoded_bytes());
+        }
+        add(&[0]);
+        add(&meta.len().to_le_bytes());
+        add(&meta.mtime().to_le_bytes());
+        add(&meta.mtime_nsec().to_le_bytes());
+    }
+    hash
+}
+
+/// The files in `dir` and in up to `depth` levels of folders below it.
+/// Skips bundles' `Resources` (presets, pictures, samples), which can hold
+/// thousands of files and says nothing about the plugin.
+fn collect_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_dir = match entry.file_type() {
+            Ok(t) if t.is_symlink() => path.is_dir(),
+            Ok(t) => t.is_dir(),
+            Err(_) => false,
+        };
+        if !is_dir {
+            out.push(path);
+        } else if depth > 0 && entry.file_name() != "Resources" {
+            collect_files(&path, depth - 1, out);
+        }
+    }
+}
+
+/// Scans all formats. With the `previous` catalog, files that have not
+/// changed since they were last probed are skipped and keep their plugins
+/// (or their failure); without it everything is probed. `progress` is called
+/// before each probe.
+pub fn scan(
     discovery_tool: &Path,
     formats: &[PluginFormat],
     timeout: Duration,
+    previous: Option<&PluginCatalog>,
     mut progress: impl FnMut(ScanProgress),
 ) -> ScanReport {
+    use std::collections::HashMap;
     use std::fmt::Write;
     let mut report = ScanReport::default();
     let log = &mut report.log;
     let _ = writeln!(log, "Scanner: {}", discovery_tool.display());
+    let _ = writeln!(
+        log,
+        "Scan: {}",
+        match previous {
+            Some(_) => "new and updated plugins only",
+            None => "full",
+        }
+    );
     let mut jobs: Vec<(PluginFormat, String)> = Vec::new();
     for &format in formats {
         match format {
@@ -444,8 +583,55 @@ pub fn scan_all(
     let yabridge = jobs.iter().filter(|(_, t)| is_yabridge_path(t)).count();
     let _ = writeln!(log, "\nyabridge plugins found: {yabridge}\n");
 
-    let total = jobs.len();
-    for (i, (format, target)) in jobs.into_iter().enumerate() {
+    let mut known: HashMap<(PluginFormat, &str), &ScannedFile> = HashMap::new();
+    let mut known_plugins: HashMap<(PluginFormat, &str), Vec<&PluginDescriptor>> = HashMap::new();
+    if let Some(c) = previous {
+        for f in &c.files {
+            known.insert((f.format, &f.target), f);
+        }
+        for p in &c.plugins {
+            known_plugins
+                .entry((p.format, &p.filename))
+                .or_default()
+                .push(p);
+        }
+    }
+
+    // Unchanged files first, so the progress counts only what is probed.
+    let lv2 = lv2_roots();
+    let mut to_probe = Vec::new();
+    for (format, target) in &jobs {
+        let format = *format;
+        let stamp = stamp(discovery_tool, format, target, &lv2);
+        // Taken out: what is left at the end is gone from the disk.
+        let Some(old) = known
+            .remove(&(format, target.as_str()))
+            .filter(|old| old.stamp == stamp)
+        else {
+            to_probe.push((format, target.clone(), stamp));
+            continue;
+        };
+        let _ = match &old.error {
+            None => writeln!(log, "[{}] {target}: unchanged", format.label()),
+            Some(e) => writeln!(
+                log,
+                "[{}] {target}: unchanged, FAILED before: {e}",
+                format.label()
+            ),
+        };
+        log_error_output(log, &old.error_output);
+        if let Some(p) = known_plugins.get(&(format, probed_filename(target))) {
+            report.plugins.extend(p.iter().map(|p| (*p).clone()));
+        }
+        report.files.push(old.clone());
+    }
+    for (format, target) in known.keys() {
+        let _ = writeln!(log, "[{}] {target}: gone", format.label());
+    }
+    report.changed = previous.is_none() || !to_probe.is_empty() || !known.is_empty();
+
+    let total = to_probe.len();
+    for (i, (format, target, stamp)) in to_probe.into_iter().enumerate() {
         progress(ScanProgress {
             done: i,
             total,
@@ -461,34 +647,44 @@ pub fn scan_all(
         let started = Instant::now();
         let result = probe(discovery_tool, format, &target, t);
         let secs = started.elapsed().as_secs_f32();
-        let (outcome, errors) = match &result {
-            ProbeResult::Ok(p) => (format!("ok, {} plugin(s)", p.len()), ""),
-            ProbeResult::Failed(e, out) => (format!("FAILED: {e}"), out.as_str()),
-            ProbeResult::TimedOut(out) => {
-                (format!("TIMED OUT after {}s", t.as_secs()), out.as_str())
+        let (outcome, error, error_output) = match result {
+            ProbeResult::Ok(p) => {
+                let outcome = format!("ok, {} plugin(s)", p.len());
+                report.plugins.extend(p);
+                (outcome, None, String::new())
             }
+            ProbeResult::Failed(e, out) => (format!("FAILED: {e}"), Some(e), out),
+            ProbeResult::TimedOut(out) => (
+                format!("TIMED OUT after {}s", t.as_secs()),
+                Some("timed out".to_string()),
+                out,
+            ),
         };
         let log = &mut report.log;
         let _ = writeln!(log, "[{}] {target}: {outcome} ({secs:.1}s)", format.label());
         // The error output of failed probes only: plugins that load fine
         // can be chatty.
-        if !errors.is_empty() {
-            for l in errors.lines() {
-                let _ = writeln!(log, "      | {l}");
-            }
+        log_error_output(log, &error_output);
+        if let Some(e) = &error {
+            report.failures.push((target.clone(), e.clone()));
         }
-        match result {
-            ProbeResult::Ok(p) => report.plugins.extend(p),
-            ProbeResult::Failed(e, _) => report.failures.push((target, e)),
-            ProbeResult::TimedOut(_) => report.failures.push((target, "timed out".into())),
-        }
+        report.files.push(ScannedFile {
+            format,
+            target,
+            stamp,
+            error,
+            error_output,
+        });
     }
-    progress(ScanProgress {
-        done: total,
-        total,
-        current: String::new(),
-    });
     report
+}
+
+fn log_error_output(log: &mut String, output: &str) {
+    for l in output.lines() {
+        log.push_str("      | ");
+        log.push_str(l);
+        log.push('\n');
+    }
 }
 
 #[cfg(test)]
@@ -557,5 +753,140 @@ carla-discovery::end::------------
         std::fs::write(bundle.join("Thing.so"), b"").unwrap();
         let found = find_candidates(PluginFormat::Vst3, &[dir.path().to_path_buf()]);
         assert_eq!(found, vec![dir.path().join("vendor/Thing.vst3")]);
+    }
+
+    fn stamp_of(format: PluginFormat, path: &Path) -> u64 {
+        stamp(
+            Path::new("/nonexistent"),
+            format,
+            path.to_str().unwrap(),
+            &[],
+        )
+    }
+
+    #[test]
+    fn stamp_follows_yabridge_links_to_the_windows_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let win = dir.path().join("prefix");
+        std::fs::create_dir_all(&win).unwrap();
+        let dll = win.join("Amp.bin");
+        std::fs::write(&dll, b"one").unwrap();
+
+        // VST3: the Windows module is linked inside the bundle.
+        let bundle = dir.path().join("Amp.vst3");
+        let arch = bundle.join("Contents/x86_64-win");
+        std::fs::create_dir_all(&arch).unwrap();
+        std::fs::create_dir_all(bundle.join("Contents/Resources")).unwrap();
+        std::os::unix::fs::symlink(&dll, arch.join("Amp.vst3")).unwrap();
+        // VST2 and CLAP: beside yabridge's library.
+        let vst2 = dir.path().join("Amp.so");
+        std::fs::write(&vst2, b"yabridge").unwrap();
+        std::os::unix::fs::symlink(&dll, dir.path().join("Amp.dll")).unwrap();
+        let clap = dir.path().join("Amp.clap");
+        std::fs::write(&clap, b"yabridge").unwrap();
+        std::os::unix::fs::symlink(&dll, dir.path().join("Amp.clap-win")).unwrap();
+
+        let all = || {
+            [
+                stamp_of(PluginFormat::Vst3, &bundle),
+                stamp_of(PluginFormat::Vst2, &vst2),
+                stamp_of(PluginFormat::Clap, &clap),
+            ]
+        };
+        let before = all();
+        std::fs::write(bundle.join("Contents/Resources/preset"), b"x").unwrap();
+        assert_eq!(all(), before);
+        std::fs::write(&dll, b"three").unwrap();
+        for (a, b) in all().iter().zip(before) {
+            assert_ne!(*a, b);
+        }
+    }
+
+    /// Scans a folder of CLAP files with a stand-in for Carla's tool that
+    /// notes each run, fails for "bad" files and names a plugin after the
+    /// file's contents.
+    #[test]
+    fn quick_scan_probes_only_what_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let plugins = dir.path().join("clap");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let runs = dir.path().join("runs");
+        let tool = dir.path().join("tool.sh");
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\nbasename \"$2\" >> '{}'\n\
+                 case \"$2\" in *bad*) echo broken >&2; exit 1;; esac\n\
+                 echo carla-discovery::init::-\n\
+                 echo \"carla-discovery::name::$(cat \"$2\")\"\n\
+                 echo carla-discovery::end::-\n",
+                runs.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (file, name) in [("a.clap", "A"), ("b.clap", "B"), ("bad.clap", "")] {
+            std::fs::write(plugins.join(file), name).unwrap();
+        }
+
+        let mut catalog = PluginCatalog::default();
+        // Scans, and returns the files probed, the plugins known and
+        // whether anything changed.
+        let mut run = |full: bool| {
+            let _ = std::fs::remove_file(&runs);
+            // Only this test uses CLAP_PATH.
+            std::env::set_var("CLAP_PATH", &plugins);
+            let report = scan(
+                &tool,
+                &[PluginFormat::Clap],
+                Duration::from_secs(10),
+                (!full).then_some(&catalog),
+                |_| {},
+            );
+            let log = report.log.clone();
+            let changed = report.changed;
+            catalog.apply_scan(report);
+            let in_dir = |f: &str| Path::new(f).starts_with(&plugins);
+            let names: Vec<String> = catalog
+                .plugins
+                .iter()
+                .filter(|p| in_dir(&p.filename))
+                .map(|p| p.name.clone())
+                .collect();
+            let probed = std::fs::read_to_string(&runs).unwrap_or_default();
+            let probed: Vec<String> = probed.lines().map(str::to_owned).collect();
+            (probed.join(" "), names.join(" "), changed, log)
+        };
+
+        // Nothing remembered yet (or a cache from before this was kept).
+        let (probed, names, changed, _) = run(false);
+        assert_eq!(probed, "a.clap b.clap bad.clap");
+        assert_eq!((names.as_str(), changed), ("A B", true));
+
+        // Nothing changed: not even the failed one is tried again, but the
+        // log still says why it failed.
+        let (probed, names, changed, log) = run(false);
+        assert_eq!(probed, "");
+        assert_eq!((names.as_str(), changed), ("A B", false));
+        assert!(log.contains("| broken"));
+
+        // One updated, one new, one removed.
+        std::fs::write(plugins.join("a.clap"), "A2").unwrap();
+        std::fs::write(plugins.join("c.clap"), "C").unwrap();
+        std::fs::remove_file(plugins.join("b.clap")).unwrap();
+        let (probed, names, changed, _) = run(false);
+        assert_eq!(probed, "a.clap c.clap");
+        assert_eq!((names.as_str(), changed), ("A2 C", true));
+
+        // Only a removal.
+        std::fs::remove_file(plugins.join("c.clap")).unwrap();
+        let (probed, names, changed, _) = run(false);
+        assert_eq!(probed, "");
+        assert_eq!((names.as_str(), changed), ("A2", true));
+
+        let (probed, names, changed, _) = run(true);
+        assert_eq!(probed, "a.clap bad.clap");
+        assert_eq!((names.as_str(), changed), ("A2", true));
     }
 }

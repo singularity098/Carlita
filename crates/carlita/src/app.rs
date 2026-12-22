@@ -2,11 +2,11 @@
 //! host and the system workers.
 
 use crate::midi_in::MidiListener;
-use crate::scan::{self, ScanMsg};
+use crate::scan::{self, ScanMode, ScanMsg};
 use crate::system::{SysCmd, SysEvent, SystemWorker};
 use crate::{
-    About, BtItem, IoChoice, MainWindow, MappingItem, Options, ParamItem, PluginItem, Recording, SlotItem,
-    TextUtil, Theme, TrackIo, TrackItem, WifiItem,
+    About, BtItem, IoChoice, MainWindow, MappingItem, Options, ParamItem, PluginItem, Recording,
+    SlotItem, TextUtil, Theme, TrackIo, TrackItem, WifiItem,
 };
 use carlita_core::midi::{self, BypassChange, MidiAction, MidiMapping, MidiMessage};
 use carlita_core::paths::AppPaths;
@@ -47,6 +47,9 @@ const TOAST_TIMEOUT: Duration = Duration::from_secs(4);
 const LOADED_TOAST_SETTLE: Duration = Duration::from_millis(900);
 /// ... but no longer than this after the preset was loaded.
 const LOADED_TOAST_MAX_WAIT: Duration = Duration::from_secs(20);
+/// How long the scan at startup waits at most for the engine and the startup
+/// preset.
+const STARTUP_SCAN_MAX_WAIT: Duration = Duration::from_secs(30);
 /// The choices for where the selected plugin runs (Audio options).
 const ISOLATE_DEFAULT: &str = "As set above";
 const ISOLATE_OWN: &str = "Own process";
@@ -165,7 +168,10 @@ pub struct App {
     system: SystemWorker,
     midi: MidiListener,
     learning: Option<(SlotId, MidiAction)>,
-    scan: Option<Receiver<ScanMsg>>,
+    scan: Option<(ScanMode, Receiver<ScanMsg>)>,
+    /// The quick scan at startup is still to come, since when (see
+    /// `startup_scan_due`).
+    startup_scan: Option<Instant>,
     prompt: Option<Prompt>,
     confirm: Option<Confirm>,
     toast_at: Option<Instant>,
@@ -371,6 +377,7 @@ impl App {
             midi,
             learning: None,
             scan: None,
+            startup_scan: None,
             prompt: None,
             confirm: None,
             toast_at: None,
@@ -414,7 +421,9 @@ impl App {
             a.engine.send(Command::QueryDrivers);
             a.start_pending = Some(Instant::now());
             if a.catalog.plugins.is_empty() {
-                a.start_scan();
+                a.start_scan(ScanMode::Quick);
+            } else {
+                a.startup_scan = Some(Instant::now());
             }
             a.system.send(SysCmd::RefreshWifi);
             a.system.send(SysCmd::RefreshBt);
@@ -784,7 +793,7 @@ impl App {
             a.save_settings();
             a.refresh_browser();
         });
-        on!(ui, on_rescan, |a| a.start_scan());
+        on!(ui, on_rescan, |a| a.start_scan(ScanMode::Quick));
         on!(ui, on_browser_keyboard, |a| {
             let text = a.filter.text.clone();
             a.open_prompt(Prompt::Search, "Search plugins", text, false);
@@ -1162,7 +1171,8 @@ impl App {
             Confirm::Shutdown,
             "Shut down the computer?".into()
         ));
-        on!(o, on_rescan_plugins, |a| a.start_scan());
+        on!(o, on_rescan_plugins, |a| a.start_scan(ScanMode::Quick));
+        on!(o, on_rescan_all_plugins, |a| a.start_scan(ScanMode::Full));
         on!(o, on_quit, |a| a
             .open_confirm(Confirm::Quit, "Quit Carlita?".into()));
         on!(o, on_restart_app, |a| a.open_confirm(
@@ -1230,7 +1240,10 @@ impl App {
             }
         }
         self.show_midi_signals();
-        if let Some(rx) = &self.scan {
+        if self.startup_scan_due() {
+            self.start_scan(ScanMode::Startup);
+        }
+        if let Some((_, rx)) = &self.scan {
             let msgs: Vec<ScanMsg> = rx.try_iter().collect();
             for m in msgs {
                 self.on_scan(m);
@@ -3215,19 +3228,37 @@ impl App {
         )));
     }
 
-    fn start_scan(&mut self) {
+    /// Whether to look for new and updated plugins now: once the engine runs
+    /// and the startup preset has loaded, so a plugin that does need probing
+    /// (Wine, for a yabridge one) does not hold them up. After a while in any
+    /// case, should the engine not start.
+    fn startup_scan_due(&self) -> bool {
+        let Some(since) = self.startup_scan else {
+            return false;
+        };
+        (!self.first_start && self.pending_toast.is_none())
+            || since.elapsed() > STARTUP_SCAN_MAX_WAIT
+    }
+
+    fn start_scan(&mut self, mode: ScanMode) {
+        self.startup_scan = None;
         if self.scan.is_some() {
             return;
         }
         let tool = EngineHandle::discovery_tool();
         if !tool.exists() {
+            if mode == ScanMode::Startup {
+                log::warn!("plugin scanner not found at {}", tool.display());
+                return;
+            }
             self.toast(
                 format!("Plugin scanner not found at {}", tool.display()),
                 true,
             );
             return;
         }
-        self.scan = Some(scan::start(tool));
+        let previous = (mode != ScanMode::Full).then(|| self.catalog.clone());
+        self.scan = Some((mode, scan::start(tool, previous)));
         let ui = self.ui();
         ui.set_scanning(true);
         ui.global::<Options>().set_scanning(true);
@@ -3245,13 +3276,22 @@ impl App {
                     .set_scan_status(ss(format!("Scanning {}/{}  {name}", p.done, p.total)));
             }
             ScanMsg::Done(report) => {
-                self.scan = None;
-                let found = report.plugins.len();
-                self.catalog.replace_plugins(report.plugins);
-                self.save_catalog();
+                let mode = self.scan.take().map(|(mode, _)| mode);
                 let ui = self.ui();
                 ui.set_scanning(false);
                 ui.global::<Options>().set_scanning(false);
+                if !report.changed {
+                    // The list, the cache and the log all still hold.
+                    log::info!("scan: no new or updated plugins");
+                    if mode == Some(ScanMode::Startup) {
+                        ui.set_scan_status(ss(""));
+                    } else {
+                        ui.set_scan_status(ss("No new or updated plugins"));
+                        self.toast("No new or updated plugins", false);
+                    }
+                    return;
+                }
+                let found = report.plugins.len();
                 let failed = if report.failures.is_empty() {
                     String::new()
                 } else {
@@ -3273,8 +3313,15 @@ impl App {
                         String::new()
                     }
                 };
-                ui.set_scan_status(ss(format!("Found {found} plugins{failed}{details}")));
+                self.catalog.apply_scan(report);
+                self.save_catalog();
+                let summary = format!("Found {found} plugins{failed}");
+                log::info!("scan: {summary}");
+                ui.set_scan_status(ss(format!("{summary}{details}")));
                 self.refresh_browser();
+                if mode != Some(ScanMode::Startup) {
+                    self.toast(summary, false);
+                }
             }
         }
     }

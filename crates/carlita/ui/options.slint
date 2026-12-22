@@ -169,6 +169,7 @@ export global Options {
     in property <string> plugin-count;
     in property <bool> scanning;
     callback rescan-plugins;
+    callback rescan-all-plugins;
     // Formats, most wanted first, and whether the browser lists a plugin
     // that comes in several formats only once, in the first of them.
     in property <[string]> format-priority;
@@ -761,15 +762,22 @@ component DisplayPage inherits VerticalLayout {
 }
 
 // Rescanning plugins, quitting or restarting Carlita, and the computer's
-// reboot and power buttons. All but the rescan ask first.
+// reboot and power buttons. All but the rescans ask first.
 component SystemPage inherits VerticalLayout {
     spacing: 12px;
     BigButton {
         text: Options.scanning ? "Scanning for plugins…" : "Rescan plugins";
         icon-line: Icons.plug-line;
         enabled: !Options.scanning;
-        tip: "Look for newly installed plugins (" + Options.plugin-count + ")";
+        tip: "Look for new and updated plugins (" + Options.plugin-count + ")";
         clicked => { Options.rescan-plugins(); }
+    }
+    BigButton {
+        text: "Full rescan";
+        icon-line: Icons.restart-line;
+        enabled: !Options.scanning;
+        tip: "Forget the plugin list and scan every plugin from scratch, also those that failed before. This can take minutes.";
+        clicked => { Options.rescan-all-plugins(); }
     }
     SectionTitle { text: "PLUGIN FORMATS"; }
     SettingRow {

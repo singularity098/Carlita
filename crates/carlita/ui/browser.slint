@@ -82,7 +82,7 @@ export component PluginBrowser inherits Rectangle {
                     }
                     BigButton {
                         text: root.scanning ? "Scanning…" : "Rescan";
-                        tip: "Look for newly installed plugins";
+                        tip: "Look for new and updated plugins";
                         enabled: !root.scanning;
                         clicked => { root.rescan(); }
                     }

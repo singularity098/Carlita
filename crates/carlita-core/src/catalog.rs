@@ -1,5 +1,6 @@
 //! The remembered list of scanned plugins, with favorites and filtering.
 
+use crate::discovery::{ScanReport, ScannedFile};
 use crate::plugin::{PluginCategory, PluginDescriptor, PluginFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -9,6 +10,10 @@ use std::path::Path;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginCatalog {
     pub plugins: Vec<PluginDescriptor>,
+    /// The files the plugins came from (and those that failed), as they were
+    /// when probed, so a quick scan can skip the unchanged ones.
+    #[serde(default)]
+    pub files: Vec<ScannedFile>,
     #[serde(default)]
     pub favorites: BTreeSet<String>,
     /// Plugins (by key) that run on a hidden display, with the zoom their
@@ -48,6 +53,12 @@ impl PluginCatalog {
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         crate::write_json(path, self)
+    }
+
+    /// Takes over what a scan found, keeping favorites.
+    pub fn apply_scan(&mut self, report: ScanReport) {
+        self.files = report.files;
+        self.replace_plugins(report.plugins);
     }
 
     /// Replaces the plugin list after a scan, keeping favorites.

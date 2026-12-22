@@ -122,16 +122,24 @@
   File writes are atomic. Version 1 presets (a single chain) load as a
   one-track rig.
 * **Scanning** runs `carla-discovery-native` once per binary, in a separate
-  process with a timeout. The results are cached in `plugins.json`.
+  process with a timeout. The results are cached in `plugins.json`, with a
+  stamp per file or bundle (a hash of its files' paths, sizes and
+  modification times, following yabridge's links to the Windows plugins).
+  A quick scan probes only what has a new stamp, and drops what is gone;
+  files that failed are not tried again until they change. LV2 is one probe
+  for all bundles, so a change to one scans all of LV2 again. The quick scan
+  runs at every start, once the startup preset has loaded, and leaves the
+  cache and `scan.log` alone when nothing has changed. A full rescan (System
+  page) probes everything.
   yabridge's `~/.vst/yabridge` and `~/.vst3/yabridge` folders are part of the
   standard search paths, and plugins found there are marked "yabridge".
   As in Carla's own scanner, the probe only reads each plugin's description
   (`CARLA_DISCOVERY_NO_PROCESSING_CHECKS`) rather than running it. yabridge
   plugins get six times the timeout, since each one starts Wine, and a probe
-  that times out is killed with everything it started. Each scan writes
-  `scan.log` next to `plugins.json`: the folders searched, how many plugins
-  each held, and every probe's result with the error output of failures
-  (where yabridge and Wine report). In the AppImage, Carlita gives the
+  that times out is killed with everything it started. Each scan that
+  changes anything writes `scan.log` next to `plugins.json`: the folders
+  searched, how many plugins each held, and every probe's result with the
+  error output of failures (where yabridge and Wine report). In the AppImage, Carlita gives the
   programs it starts the desktop's own `LD_LIBRARY_PATH` back, so Wine does
   not load the AppImage's bundled libraries.
 * **Audio I/O.** Under JACK or PipeWire, the "input device" is the JACK
@@ -162,7 +170,7 @@
 | MIDI learn for bypass | Done: toggle or momentary, CC, note or program change, saved per preset |
 | Top bar: track tabs with levels, app-drawn window controls (no WM decorations), docked when windowed, swipe-down from the top edge in fullscreen | Done. Moving and resizing go through winit's `drag_window` / `drag_resize_window`, so the window manager still snaps the window. |
 | Left sidebar: edge swipe, hover tab, list, drag reorder (into and out of lanes), swipe/long-press remove with undo, browser with search/format/category/favorites/Windows-only/best-format, bypass, close gestures, 48 px+ targets | Done. The left and right strips are 16 px wide for touch (Display options: *Edge swipe area*, 8 to 32 px), since a finger swiping in from the bezel is often first seen some way in; the mouse still brings a tab or sidebar in only within 6 px of the edge (`hover-width` in `ui/main.slint`). A sidebar opens once the finger has come 80 px in (or a third of the panel, if less), or on a quick flick (24 px in under 300 ms). Carla's "Synth" category is shown as *Instrument*, and takes every plugin that says it is a synth. *Best format* lists a plugin that comes in several formats (the same name, letters and digits only) once, in the first format of the order set on the System page (`settings.browser`); a native build comes before a Windows one of the same format. Adding a plugin folds the chain away and shows the new plugin. |
-| Right sidebar: audio, presets, WiFi (NetworkManager), Bluetooth (BlueZ), display, record, on-screen keyboard toggle; a System page with Rescan plugins, Quit Carlita, Restart Carlita, Restart computer and Shut down computer (icon and text buttons; all but the rescan ask first) | Done. WiFi and Bluetooth are untested on real hardware. |
+| Right sidebar: audio, presets, WiFi (NetworkManager), Bluetooth (BlueZ), display, record, on-screen keyboard toggle; a System page with Rescan plugins, Full rescan, Quit Carlita, Restart Carlita, Restart computer and Shut down computer (icon and text buttons; all but the rescans ask first) | Done. WiFi and Bluetooth are untested on real hardware. |
 | Hover tips | Done (`ui/tooltip.slint`): a control holds a `Tip` bound to its TouchArea; the window draws the one tip (`TooltipLayer`) after 600 ms. A press hides it until the mouse leaves the control (so a control that goes away when clicked leaves no tip behind), and touch never shows one. Nothing draws over a plugin editor, so a tip that reaches over one (a tab's, under the track bar) cuts the editor back from the side that keeps the most of it, with its snapshot under the tip. |
 | On-screen text keyboard (WiFi passwords, names) | Done. A hardware keyboard types into the same prompt (Return accepts, Escape cancels). |
 | Virtual piano → plugins | Done. Notes go to the selected plugin if it takes MIDI, otherwise to the first plugin that does. Sliding across the keys plays each key passed over. Opens from a strip on the bottom edge (hover tab), folds away with its own button. Single touch only. |
