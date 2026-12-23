@@ -9,6 +9,14 @@ export global About {
     in property <string> version;
     // Opens the project's page in the browser.
     callback open-page;
+    // The update check: its settings, and a newer build's notice ("" = none).
+    in property <bool> update-check;
+    in property <int> update-channel;
+    in property <string> update-notice;
+    callback set-update-check(bool);
+    callback set-update-channel(int);
+    callback open-update;
+    callback dismiss-update;
 }
 
 // The Lunar Magma logo in the theme's colours: the moon and "Magma" take its
@@ -83,7 +91,7 @@ export component AboutDialog inherits Rectangle {
                 horizontal-alignment: center;
             }
             Text {
-                text: "Version " + About.version;
+                text: About.version;
                 font-size: Theme.font-small;
                 color: Theme.text-dim;
                 horizontal-alignment: center;

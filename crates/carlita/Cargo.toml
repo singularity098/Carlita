@@ -15,6 +15,10 @@ carlita-system.workspace = true
 carlita-x11.workspace = true
 anyhow.workspace = true
 log.workspace = true
+# The build.json of a release, for the update check.
+serde.workspace = true
+serde_json.workspace = true
+ureq = "3"
 env_logger.workspace = true
 crossbeam-channel.workspace = true
 midir = "0.10"

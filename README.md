@@ -86,6 +86,17 @@ The full requirements are in [docs/requirements.md](docs/requirements.md).
 [docs/architecture.md](docs/architecture.md) describes the design and
 the current state of each requirement.
 
+## Download
+
+No GitHub account needed:
+
+- [Latest release](https://github.com/singularity098/carlita/releases/latest)
+- [Development build](https://github.com/singularity098/carlita/releases/tag/dev): the newest code, less tested
+
+Once a day Carlita looks whether there's a newer build and shows a notice that opens its release
+page; turn that off or pick development builds under **Updates** in the options. It never downloads
+or installs anything.
+
 ## Building
 
 Ubuntu 24.04 / Debian:
@@ -123,8 +134,8 @@ packaging/appimage/build-appimage.sh
 
 It writes `dist/Carlita-<version>-linux-x86_64.AppImage`. CI builds the
 AppImage on every push and pull request (download it from the run's
-`Carlita-<version>-linux-x86_64` artifact) and attaches it to a release for
-`v*` tags.
+`Carlita-<version>-linux-x86_64` artifact), publishes each passing build of
+main to the `dev` pre-release, and makes a release for `v*` tags.
 
 This bundles Carla (engine, plugin bridges and the scanner) next to
 Carlita: a pinned commit of Carla's main branch, built by

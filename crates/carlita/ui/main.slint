@@ -16,7 +16,7 @@
 import "../../../assets/fonts/Jost-Light.ttf";
 import "../../../assets/fonts/Jost-Regular.ttf";
 import { Theme, ThemeLook } from "theme.slint";
-import { BigButton, BigSlider, Toggle, SectionTitle } from "widgets.slint";
+import { IconButton, BigButton, BigSlider, Toggle, SectionTitle } from "widgets.slint";
 import { SlotItem, TrackItem, PluginItem, ParamItem, WifiItem, BtItem, MappingItem, IoChoice } from "types.slint";
 import { ChainPanel, TrackIo } from "chain.slint";
 import { PluginBrowser } from "browser.slint";
@@ -345,7 +345,7 @@ export component MainWindow inherits Window {
     property <length> uncovered-top: max(editor-area.y,
         top-strip.hovered ? top-strip.tab-height : 0);
     property <length> uncovered-bottom: min(editor-area.y + editor-area.height,
-        root.toast != "" ? toast-box.y : root.height,
+        root.toast != "" ? toast-box.y : About.update-notice != "" ? update-box.y : root.height,
         bottom-strip.hovered ? bottom-strip.y + bottom-strip.height - bottom-strip.tab-height : root.height);
     // A hover tip that reaches over the editor (a tab's, under the track
     // bar): the editor is cut back from the side that keeps the most of it,
@@ -1156,6 +1156,40 @@ export component MainWindow inherits Window {
         }
         TouchArea {
             clicked => { root.toast = ""; }
+        }
+    }
+
+    // A newer build is out. Where the toast goes, which covers it for a moment.
+    update-box := Rectangle {
+        visible: About.update-notice != "" && root.toast == "" && !root.overlay-open;
+        width: update-row.preferred-width;
+        height: update-row.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: root.height - root.keyboard-height - self.height - 24px;
+        border-radius: Theme.radius;
+        background: Theme.popup;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        update-row := HorizontalLayout {
+            padding: 8px;
+            padding-left: 20px;
+            spacing: 8px;
+            Text {
+                text: About.update-notice;
+                color: Theme.text;
+                font-size: Theme.font;
+                vertical-alignment: center;
+            }
+            BigButton {
+                text: "Open";
+                tip: "Open the release page in the browser";
+                clicked => { About.open-update(); }
+            }
+            IconButton {
+                icon: Icons.close;
+                tip: "Hide until there's an even newer build";
+                clicked => { About.dismiss-update(); }
+            }
         }
     }
 

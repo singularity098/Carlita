@@ -4,6 +4,7 @@
 use crate::midi_in::MidiListener;
 use crate::scan::{self, ScanMode, ScanMsg};
 use crate::system::{SysCmd, SysEvent, SystemWorker};
+use crate::update;
 use crate::{
     About, BtItem, IoChoice, MainWindow, MappingItem, Options, ParamItem, PluginItem, Recording,
     SlotItem, TextUtil, Theme, TrackIo, TrackItem, WifiItem,
@@ -225,6 +226,8 @@ pub struct App {
     midi_signal_model: Rc<VecModel<bool>>,
     /// The timer that runs `poll`, paced to the display's refresh rate.
     poll_timer: Rc<slint::Timer>,
+    /// Watches for the update check (see `start_update_check`).
+    update_timer: slint::Timer,
     /// The driver the engine runs on ("" while it is stopped).
     engine_driver: String,
     /// The recording project's folder, while one is open.
@@ -408,6 +411,7 @@ impl App {
             midi_signal_until: Vec::new(),
             midi_signal_model: Rc::new(VecModel::default()),
             poll_timer: Rc::new(slint::Timer::default()),
+            update_timer: slint::Timer::default(),
             engine_driver: String::new(),
             project: None,
             recorder: None,
@@ -455,6 +459,68 @@ impl App {
         self.ui.upgrade().expect("main window alive")
     }
 
+    /// The update check (see `update.rs`).
+    fn start_update_check(&self, about: &About) {
+        let watch = Rc::new(RefCell::new(update::Watch::new(
+            self.paths.config_dir.join("update.json"),
+            "singularity098/carlita",
+            "Carlita",
+            env!("CARGO_PKG_VERSION"),
+        )));
+        let show = {
+            let ui = self.ui.clone();
+            let watch = watch.clone();
+            Rc::new(move || {
+                let Some(ui) = ui.upgrade() else { return };
+                let about = ui.global::<About>();
+                let shown = watch.borrow_mut().shown();
+                about.set_update_check(shown.check);
+                about.set_update_channel(i32::from(shown.dev));
+                about.set_update_notice(ss(shown.notice));
+            })
+        };
+        about.on_set_update_check({
+            let (watch, show) = (watch.clone(), show.clone());
+            move |on| {
+                watch.borrow_mut().set_enabled(on);
+                show();
+            }
+        });
+        about.on_set_update_channel({
+            let (watch, show) = (watch.clone(), show.clone());
+            move |i| {
+                watch.borrow_mut().set_dev(i == 1);
+                show();
+            }
+        });
+        about.on_open_update({
+            let watch = watch.clone();
+            move || {
+                let url = watch.borrow().page_url();
+                if let Err(e) = std::process::Command::new("xdg-open").arg(&url).spawn() {
+                    log::warn!("could not open {url}: {e}");
+                }
+            }
+        });
+        about.on_dismiss_update({
+            let (watch, show) = (watch.clone(), show.clone());
+            move || {
+                watch.borrow_mut().dismiss();
+                show();
+            }
+        });
+        show();
+        self.update_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(5),
+            move || {
+                if watch.borrow_mut().tick() {
+                    show();
+                }
+            },
+        );
+    }
+
     fn init_ui(&mut self, ui: &MainWindow) {
         let d = &self.settings.display;
         // Where the window was, also when fullscreen: that picks the
@@ -484,7 +550,12 @@ impl App {
         let o = ui.global::<Options>();
         o.set_version(ss(env!("CARGO_PKG_VERSION")));
         let about = ui.global::<About>();
-        about.set_version(ss(env!("CARGO_PKG_VERSION")));
+        about.set_version(ss(update::version_line(
+            env!("CARGO_PKG_VERSION"),
+            update::build(),
+            update::channel(),
+        )));
+        self.start_update_check(&about);
         about.on_open_page(|| {
             let url = env!("CARGO_PKG_REPOSITORY");
             if let Err(e) = std::process::Command::new("xdg-open").arg(url).spawn() {

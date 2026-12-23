@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+# Which build this is: the run number, and release for a v* tag, else dev.
+env:
+  APP_BUILD: ${{ github.run_number }}
+  APP_CHANNEL: ${{ github.ref_type == 'tag' && 'release' || 'dev' }}
 
 jobs:
   test:
@@ -45,12 +51,10 @@ jobs:
         run: cargo clippy --workspace --all-targets
 
   # Builds the AppImage on every push and pull request and keeps it as a
-  # workflow artifact; tags starting with "v" also attach it to a release.
+  # workflow artifact.
   appimage:
     needs: test
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: System dependencies
@@ -88,8 +92,31 @@ jobs:
           name: ${{ env.PKG }}
           path: dist/*.AppImage
           if-no-files-found: error
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+
+  # A passing build of main replaces the files of the rolling "dev" pre-release; a v* tag becomes a
+  # release. It only publishes what was built above (.github/scripts/publish-release.sh).
+  publish:
+    needs: appimage
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          files: dist/*.AppImage
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_NAME: Carlita
+          APP_NOTES: Make the AppImage executable (chmod +x), then run it.
+        run: |
+          APP_VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          export APP_VERSION
+          .github/scripts/publish-release.sh "Linux (x86_64 AppImage)=dist/*.AppImage"

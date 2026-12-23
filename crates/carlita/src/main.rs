@@ -8,6 +8,7 @@ mod recorder;
 mod scan;
 mod stem_file;
 mod system;
+mod update;
 
 slint::include_modules!();
 

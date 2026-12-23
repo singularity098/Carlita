@@ -856,6 +856,22 @@ component SystemPage inherits VerticalLayout {
         tip: "Shut down the computer (asks first)";
         clicked => { Options.shutdown(); }
     }
+    SectionTitle { text: "UPDATES"; }
+    SettingRow {
+        label: "Check for updates";
+        detail: "Once a day; a notice when there's a newer build";
+        Toggle {
+            tip: "Nothing about you is sent, and nothing is downloaded or installed";
+            checked: About.update-check;
+            toggled(v) => { About.set-update-check(v); }
+        }
+    }
+    Segmented {
+        options: ["Releases", "Dev builds"];
+        tips: ["Finished releases", "Every new development build: newer, less tested"];
+        selected: About.update-channel;
+        picked(i) => { About.set-update-channel(i); }
+    }
     Rectangle { height: 4px; }
     BigButton {
         text: "About Carlita";
