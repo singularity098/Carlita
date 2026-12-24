@@ -9,8 +9,8 @@ license.workspace = true
 anyhow.workspace = true
 log.workspace = true
 crossbeam-channel.workspace = true
-x11rb = { version = "0.13", features = ["xtest"] }
+x11rb = { version = "0.13", features = ["shape", "xtest"] }
 
 [dev-dependencies]
-# Fakes clicks and key presses in the embedding test.
-x11rb = { version = "0.13", features = ["xtest"] }
+# Fakes clicks and key presses, and reads window shapes, in the embedding test.
+x11rb = { version = "0.13", features = ["shape", "xtest"] }

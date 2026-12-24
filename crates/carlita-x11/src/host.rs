@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::properties::WmSizeHints;
+use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{
-    AtomEnum, ChangeWindowAttributesAux, ConfigureNotifyEvent, ConfigureWindowAux,
+    AtomEnum, ChangeWindowAttributesAux, ClipOrdering, ConfigureNotifyEvent, ConfigureWindowAux,
     ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, ImageFormat, ImageOrder, InputFocus,
-    MapState, ModMask, NotifyDetail, NotifyMode, StackMode, UnmapNotifyEvent, Window, WindowClass,
-    CONFIGURE_NOTIFY_EVENT, UNMAP_NOTIFY_EVENT,
+    MapState, ModMask, NotifyDetail, NotifyMode, Rectangle, StackMode, UnmapNotifyEvent, Window,
+    WindowClass, CONFIGURE_NOTIFY_EVENT, UNMAP_NOTIFY_EVENT,
 };
 use x11rb::protocol::Event as XEvent;
 use x11rb::rust_connection::RustConnection;
@@ -105,6 +106,29 @@ impl Area {
             height: (y1 - y0) as u32,
         }
     }
+
+    /// What is left of it around `hole` (which lies in it): the parts above,
+    /// below, left and right of it, relative to its own corner.
+    fn around(&self, hole: &Area) -> Vec<Rectangle> {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let (x0, y0) = (hole.x - self.x, hole.y - self.y);
+        let (x1, y1) = (x0 + hole.width as i32, y0 + hole.height as i32);
+        [
+            (0, 0, w, y0),
+            (0, y1, w, h - y1),
+            (0, y0, x0, y1 - y0),
+            (x1, y0, w - x1, y1 - y0),
+        ]
+        .into_iter()
+        .filter(|&(_, _, w, h)| w > 0 && h > 0)
+        .map(|(x, y, w, h)| Rectangle {
+            x: x as i16,
+            y: y as i16,
+            width: w as u16,
+            height: h as u16,
+        })
+        .collect()
+    }
 }
 
 pub enum HostCommand {
@@ -136,6 +160,10 @@ pub enum HostCommand {
         area: Area,
         uncovered: Area,
     },
+    /// Where the main window shows a message over the middle of the editor
+    /// (empty for none): a hole is left there in the editor, which goes on
+    /// working around it. Clicks in the hole reach the main window.
+    SetHole(Area),
     /// The main window (`parent`) and its edge strips. Invisible input-only
     /// windows are kept over the strips, above every editor, so touches and
     /// the mouse there reach the main window even where an editor lies
@@ -305,6 +333,8 @@ struct Embedded {
     /// While the holder is mapped: where the whole editor is, and the part
     /// of it the holder shows (the rest is under an overlay).
     shown: Option<(Area, Area)>,
+    /// The hole in the holder (see `HostCommand::SetHole`), empty for none.
+    hole: Area,
     /// Where the UI draws the editor's last snapshot (see `place`).
     snapped: Option<Area>,
     /// Since when the holder has shown the whole editor, at its place.
@@ -383,6 +413,7 @@ struct Embedder {
     embedded: HashMap<u64, Embedded>,
     area: Area,
     uncovered: Area,
+    hole: Area,
     /// The main window the edge windows are in, and the edge windows.
     edge_parent: Option<Window>,
     edges: Vec<Window>,
@@ -434,6 +465,7 @@ impl Embedder {
             embedded: HashMap::new(),
             area: Area::default(),
             uncovered: Area::default(),
+            hole: Area::default(),
             edge_parent: None,
             edges: Vec::new(),
             f11: None,
@@ -576,6 +608,12 @@ impl Embedder {
                         e.pinned = false;
                     }
                 }
+                for key in self.embedded.keys().copied().collect::<Vec<_>>() {
+                    self.place(key);
+                }
+            }
+            HostCommand::SetHole(hole) => {
+                self.hole = hole;
                 for key in self.embedded.keys().copied().collect::<Vec<_>>() {
                     self.place(key);
                 }
@@ -929,6 +967,7 @@ impl Embedder {
                 reembeds: 0,
                 embedded_at: Instant::now(),
                 shown: None,
+                hole: Area::default(),
                 snapped: None,
                 whole_since: None,
                 place_due: None,
@@ -1268,8 +1307,9 @@ impl Embedder {
     /// larger than the area (a larger editor is cut off at the right and
     /// bottom). The holder covers only the part of it nothing else covers,
     /// with the editor moved inside it so it stays where it is; when nothing
-    /// is left, the holder is hidden. Just before an overlay starts to cover
-    /// the whole editor, a snapshot of it is sent to draw in its place.
+    /// is left, the holder is hidden. A message in the middle of the editor
+    /// shows through a hole in the holder. Just before an overlay starts to
+    /// cover the whole editor, a snapshot of it is sent to draw in its place.
     fn place(&mut self, key: u64) {
         let Some(e) = self.embedded.get(&key) else {
             return;
@@ -1312,11 +1352,18 @@ impl Embedder {
         // when the snapshot under the overlay is taken.
         let e = self.embedded.get_mut(&key).unwrap();
         e.place_due = None;
+        let whole = e.shown == Some((full, full)) && e.hole.is_empty();
+        let drawn = whole
+            && e.whole_since
+                .is_some_and(|t| t.elapsed() >= SNAPSHOT_SETTLE);
         if !part.is_empty() && part != full && !full.is_empty() {
-            let settled = e.shown == Some((full, full))
-                && e.whole_since.is_some_and(|t| t.elapsed() >= SNAPSHOT_SETTLE);
-            if !settled {
-                let since = if e.shown == Some((full, full)) {
+            // Covered in part already, and there is a snapshot of it: that
+            // one still does (a message opens or closes its hole while
+            // something else covers the editor's edge).
+            let covered =
+                !whole && e.shown.is_some_and(|(at, _)| at == full) && e.snapped == Some(full);
+            if !drawn && !covered {
+                let since = if whole {
                     e.whole_since.unwrap_or_else(Instant::now)
                 } else {
                     Instant::now()
@@ -1325,8 +1372,11 @@ impl Embedder {
                 part = full;
             }
         }
-        let e = &self.embedded[&key];
-        if e.shown == Some((full, full)) && part != full && self.snapshot(key, full) {
+        // A hole does not wait: its message is only there briefly and is all
+        // but opaque, so the snapshot hardly shows (at its round corners).
+        let hole = part.intersect(&self.hole);
+        let covers = part != full || (!hole.is_empty() && drawn);
+        if whole && covers && self.snapshot(key, full) {
             self.embedded.get_mut(&key).unwrap().snapped = Some(full);
         }
         if part.is_empty() {
@@ -1357,12 +1407,31 @@ impl Embedder {
                     .height(part.height),
             );
         }
+        // A hole is cut from the holder's size, so it is cut again with it.
+        let resized = e.shown.map(|s| s.1) != Some(part);
+        if hole != e.hole || (resized && !hole.is_empty()) {
+            e.hole = hole;
+            let _ = if hole.is_empty() {
+                self.conn
+                    .shape_mask(SO::SET, SK::BOUNDING, e.holder, 0, 0, x11rb::NONE)
+            } else {
+                self.conn.shape_rectangles(
+                    SO::SET,
+                    SK::BOUNDING,
+                    ClipOrdering::UNSORTED,
+                    e.holder,
+                    0,
+                    0,
+                    &part.around(&hole),
+                )
+            };
+        }
         if e.shown.is_none() {
             let _ = self.conn.map_window(e.holder);
         }
-        if part != full {
+        if part != full || !hole.is_empty() {
             e.whole_since = None;
-        } else if e.shown != Some((full, full)) || e.whole_since.is_none() {
+        } else if !whole || e.whole_since.is_none() {
             e.whole_since = Some(Instant::now());
         }
         e.shown = Some((full, part));

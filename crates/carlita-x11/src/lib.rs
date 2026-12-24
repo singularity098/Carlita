@@ -12,7 +12,8 @@
 //! An X11 child window always sits above what Slint draws, so the editor is
 //! cut down to the part of the main area that a sidebar or the track bar
 //! leaves uncovered, and hidden under the browser or a dialog
-//! ([`HostCommand::SetArea`]). A [`HostEvent::Snapshot`] of the editor is
+//! ([`HostCommand::SetArea`]). A message in its middle shows through a hole
+//! in it ([`HostCommand::SetHole`]). A [`HostEvent::Snapshot`] of the editor is
 //! drawn where it is covered.
 
 mod host;

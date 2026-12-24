@@ -62,7 +62,7 @@ Swiping in from the right edge opens settings, including WiFi and Bluetooth.
 
 - Opens with a swipe from a host-owned strip on the right screen edge, or a visible button
 - **Audio:** device, sample rate, buffer size, current latency
-- **Presets:** save, save as, load, rename, delete; a preset remembers which plugin was shown (and each track's last shown plugin) and shows it again when loaded
+- **Presets:** save, save as, load, rename, delete; a preset remembers which plugin was shown (and each track's last shown plugin) and shows it again when loaded; once it has loaded, a message says so in the middle of the window, only briefly (decided 2026-12-24); other messages show at the bottom
 - **WiFi:** on/off toggle, list of networks, connect with an on-screen keyboard (via NetworkManager over D-Bus)
 - **Bluetooth:** on/off toggle, list of paired and nearby devices, pair and connect (via BlueZ over D-Bus)
 - **Display:** theme, fullscreen / windowed, plugin editor size (100–200% on top of the desktop's scale, for touchscreens), brightness if the hardware supports it

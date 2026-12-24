@@ -329,7 +329,8 @@ export component MainWindow inherits Window {
     // drawn here, so it is cut down to the part of the area that the
     // sidebars, the fullscreen track bar and the toast leave uncovered
     // (following them as they slide), and hidden under the browser and
-    // dialogs.
+    // dialogs. A toast in the middle shows through a hole in it instead
+    // (`hole-x` and friends).
     out property <length> area-x: editor-area.x;
     out property <length> area-y: editor-area.y;
     out property <length> area-width: editor-area.width;
@@ -345,7 +346,7 @@ export component MainWindow inherits Window {
     property <length> uncovered-top: max(editor-area.y,
         top-strip.hovered ? top-strip.tab-height : 0);
     property <length> uncovered-bottom: min(editor-area.y + editor-area.height,
-        root.toast != "" ? toast-box.y : About.update-notice != "" ? update-box.y : root.height,
+        root.toast-low ? toast-box.y : About.update-notice != "" ? update-box.y : root.height,
         bottom-strip.hovered ? bottom-strip.y + bottom-strip.height - bottom-strip.tab-height : root.height);
     // A hover tip that reaches over the editor (a tab's, under the track
     // bar): the editor is cut back from the side that keeps the most of it,
@@ -375,6 +376,10 @@ export component MainWindow inherits Window {
     out property <length> uncovered-y: root.cut-top;
     out property <length> uncovered-width: root.editor-hidden ? 0 : max(0, root.cut-right - root.cut-left);
     out property <length> uncovered-height: root.editor-hidden ? 0 : max(0, root.cut-bottom - root.cut-top);
+    out property <length> hole-x: toast-box.x;
+    out property <length> hole-y: toast-box.y;
+    out property <length> hole-width: root.toast-middle ? toast-box.width : 0;
+    out property <length> hole-height: root.toast-middle ? toast-box.height : 0;
     // Where the edge strips are, for the input-only windows the editor host
     // puts over the editor: the side strips run from `edge-top` to
     // `edge-bottom`, the top strip is there in fullscreen (`edge-top-strip`)
@@ -417,6 +422,10 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-text;
     in-out property <string> toast;
     in property <bool> toast-error;
+    // In the middle of the window (a preset loaded) rather than at the bottom.
+    in property <bool> toast-centered;
+    property <bool> toast-middle: root.toast != "" && root.toast-centered;
+    property <bool> toast-low: root.toast != "" && !root.toast-centered;
 
     // Keyboard.
     in property <bool> keyboard-visible;
@@ -1134,13 +1143,14 @@ export component MainWindow inherits Window {
     }
 
     // Always there (only shown with a message) so the editor can make room
-    // above it.
+    // for it.
     toast-box := Rectangle {
         visible: root.toast != "";
         width: min(toast-text.preferred-width + 40px, root.width - 80px);
         height: max(52px, toast-text.preferred-height + 24px);
         x: (root.width - self.width) / 2;
-        y: root.height - root.keyboard-height - self.height - 24px;
+        y: root.toast-centered ? (root.height - self.height) / 2
+            : root.height - root.keyboard-height - self.height - 24px;
         border-radius: Theme.radius;
         background: root.toast-error ? Theme.danger.mix(#000, 25%).transparentize(5%) : Theme.popup;
         border-width: 1px;
@@ -1159,9 +1169,10 @@ export component MainWindow inherits Window {
         }
     }
 
-    // A newer build is out. Where the toast goes, which covers it for a moment.
+    // A newer build is out. Where the toast goes when it's at the bottom, which
+    // covers it for a moment.
     update-box := Rectangle {
-        visible: About.update-notice != "" && root.toast == "" && !root.overlay-open;
+        visible: About.update-notice != "" && !root.toast-low && !root.overlay-open;
         width: update-row.preferred-width;
         height: update-row.preferred-height;
         x: (root.width - self.width) / 2;

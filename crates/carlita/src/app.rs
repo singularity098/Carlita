@@ -41,6 +41,9 @@ const ROW_PARALLEL: f32 = 52.0;
 const ROW_LANE: f32 = 40.0;
 const ROW_DRY: f32 = 48.0;
 const TOAST_TIMEOUT: Duration = Duration::from_secs(4);
+/// The same for a preset's "Loaded" toast, which shows in the middle of the
+/// window: only briefly.
+const LOADED_TOAST_TIMEOUT: Duration = Duration::from_millis(1500);
 /// A preset's "Loaded" toast waits until its plugins have loaded and the
 /// editor shown has been up this long (the editor host shows a new editor
 /// whole for 600 ms before an overlay may cut it), so the toast doesn't come
@@ -164,6 +167,8 @@ pub struct App {
     /// What the editor host was last told: the main area, and the part of
     /// it nothing covers.
     editor_area: Option<(Area, Area)>,
+    /// Where a message shows through the editor, as last sent to the host.
+    editor_hole: Area,
     /// The edge strips last sent to the editor host, with the main window.
     edge_state: Option<(u32, Vec<Area>)>,
     system: SystemWorker,
@@ -175,7 +180,8 @@ pub struct App {
     startup_scan: Option<Instant>,
     prompt: Option<Prompt>,
     confirm: Option<Confirm>,
-    toast_at: Option<Instant>,
+    /// When the toast shown goes away.
+    toast_until: Option<Instant>,
     /// A toast held back until the preset just loaded has finished loading
     /// (see `LOADED_TOAST_SETTLE`), and when the preset was loaded.
     pending_toast: Option<(String, Instant)>,
@@ -375,6 +381,7 @@ impl App {
             tried_fallback: false,
             embed_available: editor_host.is_some(),
             editor_area: None,
+            editor_hole: Area::default(),
             edge_state: None,
             mirror: editor_host.is_some().then(Mirror::spawn),
             mirrored: None,
@@ -386,7 +393,7 @@ impl App {
             startup_scan: None,
             prompt: None,
             confirm: None,
-            toast_at: None,
+            toast_until: None,
             pending_toast: None,
             editor_attached: None,
             options_page: 0,
@@ -1354,10 +1361,12 @@ impl App {
         if self.pending_toast_due() {
             if let Some((text, _)) = self.pending_toast.take() {
                 self.toast(text, false);
+                self.ui().set_toast_centered(true);
+                self.toast_until = Some(Instant::now() + LOADED_TOAST_TIMEOUT);
             }
         }
-        if self.toast_at.is_some_and(|t| t.elapsed() > TOAST_TIMEOUT) {
-            self.toast_at = None;
+        if self.toast_until.is_some_and(|t| Instant::now() >= t) {
+            self.toast_until = None;
             self.ui().set_toast(ss(""));
         }
         // Sidebars sliding, for the xrun log (the engine counts repeats).
@@ -1435,7 +1444,8 @@ impl App {
         let ui = self.ui();
         ui.set_toast(ss(text.into()));
         ui.set_toast_error(error);
-        self.toast_at = Some(Instant::now());
+        ui.set_toast_centered(false);
+        self.toast_until = Some(Instant::now() + TOAST_TIMEOUT);
     }
 
     /// Whether the held-back toast can show: every plugin has loaded (or
@@ -2690,7 +2700,8 @@ impl App {
     /// Tells the editor host where the main area is, and which part of it
     /// nothing covers: an X11 child window always covers what Slint draws,
     /// so the editor is cut down to the part a sidebar or the track bar
-    /// leaves, and hides under the browser or a dialog.
+    /// leaves, gets a hole where a message shows in the middle of the
+    /// window, and hides under the browser or a dialog.
     fn place_editor(&mut self) {
         let Some(h) = &self.editor_host else { return };
         let ui = self.ui();
@@ -2722,6 +2733,16 @@ impl App {
         if self.editor_area != Some(state) {
             self.editor_area = Some(state);
             h.send(HostCommand::SetArea { area, uncovered });
+        }
+        let hole = rect(
+            ui.get_hole_x(),
+            ui.get_hole_y(),
+            ui.get_hole_width(),
+            ui.get_hole_height(),
+        );
+        if self.editor_hole != hole {
+            self.editor_hole = hole;
+            h.send(HostCommand::SetHole(hole));
         }
     }
 

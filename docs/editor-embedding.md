@@ -127,7 +127,11 @@ off-screen with XComposite and forwarded synthetic input) was dropped
    the editor has been shown whole for 600 ms (`SNAPSHOT_SETTLE`), so its
    snapshot has what it draws: an editor that opened with the toast already
    up (a preset loaded) had no snapshot, and the strip under the toast
-   stayed empty (Xythos' bottom bar). While a sidebar, the
+   stayed empty (Xythos' bottom bar). The toast that says a preset loaded
+   shows in the middle of the window, where cutting the editor back to one
+   side would take half of it: the holder gets a hole there instead
+   (`HostCommand::SetHole`, with the X Shape extension), and the editor
+   stays as it is around it. While a sidebar, the
    fullscreen track bar, the plugin browser or a dialog is open, the holder
    is unmapped and the snapshot shows under them, so a tap outside a
    sidebar closes it rather than reaching the plugin.
@@ -159,8 +163,8 @@ off-screen with XComposite and forwarded synthetic input) was dropped
   `packaging/appimage/carla-patches`). Editors that size their
   controls to the window (Xythos, for one, shrinks below 900 × 560 logical
   pixels) are still limited by the area they are given.
-* **Nothing draws over an editor.** Overlays cut it down or hide it, with
-  a still snapshot under them. The plugin is not usable while a sidebar is
+* **Nothing draws over an editor.** Overlays cut it down, make a hole in
+  it or hide it, with a still snapshot under them. The plugin is not usable while a sidebar is
   open.
 * **Window not found** within 15 s: Carlita closes the editor (so it is not
   left behind as a window of its own) and shows the generic parameter page

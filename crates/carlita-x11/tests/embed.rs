@@ -1254,3 +1254,139 @@ fn an_editor_that_appears_under_the_toast_is_shown_whole_first() {
     host.send(HostCommand::Detach { key: 91 });
     until(|| parent_of(&conn, editor) == root);
 }
+
+/// A message in the middle of the window ("Loaded ...") shows through a hole
+/// in the editor, which stays where it is and whole around it.
+#[test]
+fn a_message_shows_through_a_hole() {
+    use x11rb::protocol::shape::{ConnectionExt as _, SK};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("no DISPLAY; skipping");
+        return;
+    }
+    let _x = X_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let main = window(&conn, root, 800, 600, b"carlita-test-main-10");
+    conn.map_window(main).unwrap();
+    let editor = window(&conn, root, 400, 300, b"carlita-editor-92");
+    let mut hints = WmSizeHints::new();
+    hints.min_size = Some((400, 300));
+    hints.max_size = Some((400, 300));
+    hints.set_normal_hints(&conn, editor).unwrap();
+    conn.map_window(editor).unwrap();
+    conn.flush().unwrap();
+
+    let host = EditorHost::spawn();
+    let area = Area {
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+    };
+    host.send(HostCommand::SetArea {
+        area,
+        uncovered: area,
+    });
+    host.send(HostCommand::Attach {
+        key: 92,
+        title: "carlita-editor-92".into(),
+        parent: main,
+        resizable: false,
+        slow: false,
+    });
+    wait(&host, |e| {
+        matches!(e, HostEvent::Attached { key: 92, .. }).then_some(())
+    });
+    let holder = parent_of(&conn, editor);
+    let geometry = |w| {
+        let g = conn.get_geometry(w).unwrap().reply().unwrap();
+        (g.x, g.y, g.width, g.height)
+    };
+    let shape = || {
+        let r = conn.shape_get_rectangles(holder, SK::BOUNDING).unwrap();
+        let mut r: Vec<_> = (r.reply().unwrap().rectangles.iter())
+            .map(|r| (r.x, r.y, r.width, r.height))
+            .collect();
+        r.sort_by_key(|r| (r.1, r.0));
+        r
+    };
+    // The window under the pointer, there: the main window or its child.
+    let under = |x: i16, y: i16| {
+        conn.xtest_fake_input(MOTION_NOTIFY_EVENT, 0, 0, root, 10 + x, 10 + y, 0)
+            .unwrap();
+        conn.query_pointer(main).unwrap().reply().unwrap().child
+    };
+    let drain = || while host.events().try_recv().is_ok() {};
+    until(|| geometry(holder) == (200, 150, 400, 300));
+    until(|| shape() == [(0, 0, 400, 300)]);
+    // Let it draw itself (see `SNAPSHOT_SETTLE`).
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(under(400, 300), holder);
+
+    // The message comes up: a snapshot of the editor for its corners, and
+    // the hole; the editor itself neither moves nor changes size.
+    let hole = Area {
+        x: 300,
+        y: 280,
+        width: 200,
+        height: 40,
+    };
+    host.send(HostCommand::SetHole(hole));
+    wait(&host, |e| {
+        matches!(e, HostEvent::Snapshot { key: 92, .. }).then_some(())
+    });
+    let around = [
+        (0, 0, 400, 130),
+        (0, 130, 100, 40),
+        (300, 130, 100, 40),
+        (0, 170, 400, 130),
+    ];
+    until(|| shape() == around);
+    assert_eq!(geometry(holder), (200, 150, 400, 300));
+    assert_eq!(geometry(editor), (0, 0, 400, 300));
+    // A click on the message reaches the main window, one beside it the
+    // editor.
+    assert_eq!(under(400, 300), x11rb::NONE);
+    assert_eq!(under(250, 300), holder);
+
+    // Something covers the editor's bottom meanwhile: cut right away (there
+    // is a snapshot), with the hole where it was. No new snapshot, which
+    // would have the message in it.
+    drain();
+    let above = Area {
+        height: 400,
+        ..area
+    };
+    host.send(HostCommand::SetArea {
+        area,
+        uncovered: above,
+    });
+    until(|| geometry(holder) == (200, 150, 400, 250));
+    let cut = [
+        (0, 0, 400, 130),
+        (0, 130, 100, 40),
+        (300, 130, 100, 40),
+        (0, 170, 400, 80),
+    ];
+    until(|| shape() == cut);
+
+    // The message goes: the hole closes, and the cut stays.
+    host.send(HostCommand::SetHole(Area::default()));
+    until(|| shape() == [(0, 0, 400, 250)]);
+    assert_eq!(geometry(holder), (200, 150, 400, 250));
+    while let Ok(e) = host.events().try_recv() {
+        assert!(!matches!(e, HostEvent::Snapshot { .. }));
+    }
+    host.send(HostCommand::SetArea {
+        area,
+        uncovered: area,
+    });
+    until(|| geometry(holder) == (200, 150, 400, 300));
+    until(|| shape() == [(0, 0, 400, 300)]);
+    assert_eq!(under(400, 300), holder);
+
+    host.send(HostCommand::Detach { key: 92 });
+    until(|| parent_of(&conn, editor) == root);
+}
