@@ -94,7 +94,7 @@ No GitHub account needed:
 - [Development build](https://github.com/singularity098/carlita/releases/tag/dev): the newest code, less tested
 
 Once a day Carlita looks whether there's a newer build and shows a notice that opens its release
-page; turn that off or pick development builds under **Updates** in the options. It never downloads
+page; turn that off, pick development builds or check at once with **Check Now** in About. It never downloads
 or installs anything.
 
 ## Building

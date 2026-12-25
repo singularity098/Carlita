@@ -3,6 +3,7 @@
 import { Theme } from "theme.slint";
 import { BigButton, IconButton } from "widgets.slint";
 import { Icons } from "icons.slint";
+import { ScrollView } from "scrollview.slint";
 
 export global About {
     in-out property <bool> shown;
@@ -14,6 +15,10 @@ export global About {
     in property <int> update-channel;
     in property <string> update-notice;
     callback set-update-check(bool);
+    // Check Now: what it answered, and whether there's a later build to open.
+    in property <string> update-status;
+    in property <bool> update-newer;
+    callback check-update-now();
     callback set-update-channel(int);
     callback open-update;
     callback dismiss-update;
@@ -47,6 +52,31 @@ export component LunarMagmaLogo inherits Rectangle {
     }
 }
 
+// The update check: on or off, which builds, and Check Now with what it answered.
+component UpdateControls inherits VerticalLayout {
+    spacing: 8px;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        BigButton { text: About.update-check ? "Update check: on" : "Update check: off"; clicked => { About.set-update-check(!About.update-check); } }
+        BigButton { text: "Releases"; primary: About.update-channel == 0; clicked => { About.set-update-channel(0); } }
+        BigButton { text: "Dev builds"; primary: About.update-channel == 1; clicked => { About.set-update-channel(1); } }
+    }
+    Text {
+        text: About.update-status;
+        font-size: Theme.font-small;
+        color: Theme.text-dim;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        BigButton { text: "Check Now"; clicked => { About.check-update-now(); } }
+        if About.update-newer: BigButton { text: "Get it"; clicked => { About.open-update(); } }
+    }
+}
+
 export component AboutDialog inherits Rectangle {
     // After it has gone: the window takes the keyboard back.
     callback closed;
@@ -77,56 +107,65 @@ export component AboutDialog inherits Rectangle {
         clip: true;
         // Clicks on the card stay on it.
         TouchArea { }
-        card := VerticalLayout {
-            padding: 26px;
-            spacing: 8px;
-            HorizontalLayout {
-                alignment: center;
-                Image { source: @image-url("../../../assets/branding/carlita-icon.svg"); width: 84px; height: 84px; accessible-role: none; }
-            }
-            Text {
-                text: "Carlita";
-                font-size: Theme.font-title;
-                color: Theme.text;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: About.version;
-                font-size: Theme.font-small;
-                color: Theme.text-dim;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: "A touch-first plugin chain host for a pedalboard.";
-                color: Theme.text-dim;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
-            Rectangle { height: 6px; }
-            Rectangle { height: 1px; background: Theme.border; }
-            Rectangle { height: 6px; }
-            Text {
-                text: "Free software by";
-                font-size: Theme.font-small;
-                color: Theme.text-faint;
-                horizontal-alignment: center;
-            }
-            HorizontalLayout {
-                alignment: center;
-                LunarMagmaLogo { }
-            }
-            Rectangle { height: 6px; }
-            Text {
-                text: "Carlita's own code is under the MIT license. The app as a whole is under the GPL 3, as the Carla engine in it is under the GPL.";
-                font-size: Theme.font-small;
-                color: Theme.text-dim;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
-            Rectangle { height: 4px; }
-            HorizontalLayout {
-                alignment: center;
-                BigButton { text: "Carlita on GitHub"; clicked => { About.open-page(); } }
+        // Scrolls in a window too low for it.
+        ScrollView {
+            width: 100%;
+            height: 100%;
+            viewport-width: self.width;
+            viewport-height: card.preferred-height;
+            card := VerticalLayout {
+                padding: 26px;
+                spacing: 8px;
+                HorizontalLayout {
+                    alignment: center;
+                    Image { source: @image-url("../../../assets/branding/carlita-icon.svg"); width: 84px; height: 84px; accessible-role: none; }
+                }
+                Text {
+                    text: "Carlita";
+                    font-size: Theme.font-title;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: About.version;
+                    font-size: Theme.font-small;
+                    color: Theme.text-dim;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "A touch-first plugin chain host for a pedalboard.";
+                    color: Theme.text-dim;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 6px; }
+                Rectangle { height: 1px; background: Theme.border; }
+                Rectangle { height: 6px; }
+                Text {
+                    text: "Free software by";
+                    font-size: Theme.font-small;
+                    color: Theme.text-faint;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    LunarMagmaLogo { }
+                }
+                Rectangle { height: 6px; }
+                Text {
+                    text: "Carlita's own code is under the MIT license. The app as a whole is under the GPL 3, as the Carla engine in it is under the GPL.";
+                    font-size: Theme.font-small;
+                    color: Theme.text-dim;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+                UpdateControls { }
+                Rectangle { height: 4px; }
+                HorizontalLayout {
+                    alignment: center;
+                    BigButton { text: "Carlita on GitHub"; clicked => { About.open-page(); } }
+                }
             }
         }
         IconButton {

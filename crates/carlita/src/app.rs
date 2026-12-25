@@ -482,6 +482,8 @@ impl App {
                 let about = ui.global::<About>();
                 let shown = watch.borrow_mut().shown();
                 about.set_update_check(shown.check);
+                about.set_update_status(shown.status.clone().into());
+                about.set_update_newer(shown.newer);
                 about.set_update_channel(i32::from(shown.dev));
                 about.set_update_notice(ss(shown.notice));
             })
@@ -497,6 +499,13 @@ impl App {
             let (watch, show) = (watch.clone(), show.clone());
             move |i| {
                 watch.borrow_mut().set_dev(i == 1);
+                show();
+            }
+        });
+        about.on_check_update_now({
+            let (watch, show) = (watch.clone(), show.clone());
+            move || {
+                watch.borrow_mut().check_now();
                 show();
             }
         });
@@ -519,7 +528,7 @@ impl App {
         show();
         self.update_timer.start(
             slint::TimerMode::Repeated,
-            Duration::from_secs(5),
+            Duration::from_millis(500),
             move || {
                 if watch.borrow_mut().tick() {
                     show();
