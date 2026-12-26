@@ -64,6 +64,10 @@ const ISOLATE_SHARED: &str = "Carlita's process";
 const WINDOW_RESTORE_DELAY: Duration = Duration::from_millis(250);
 /// How long a setting that is being dragged has to rest before it is saved.
 const SETTINGS_SETTLE: Duration = Duration::from_millis(700);
+/// How long after the JACK server went away to look for it first, and the
+/// longest wait between tries once it is back but does not take Carlita.
+const RECOVER_FIRST: Duration = Duration::from_secs(1);
+const RECOVER_MAX: Duration = Duration::from_secs(30);
 /// How often to look for MIDI devices that were plugged in or out.
 const MIDI_CHECK: Duration = Duration::from_secs(2);
 
@@ -103,6 +107,8 @@ enum Prompt {
 
 enum Confirm {
     DeletePreset(String),
+    /// Save the chain over another preset.
+    ReplacePreset(String),
     DeleteTrack(TrackId),
     Reboot,
     Shutdown,
@@ -167,6 +173,13 @@ pub struct App {
     first_start: bool,
     skip_default_preset: bool,
     reload_chain_on_start: bool,
+    /// The JACK server went away: how long to wait before the next look for
+    /// it. None while there is nothing to wait for.
+    recovering: Option<Duration>,
+    /// The engine was started because the server is back, not by the user.
+    recovery_start: bool,
+    /// The input device has inputs the engine only gets when it starts again.
+    more_inputs: bool,
     /// The rig from before Carlita was restarted, until the engine runs.
     restored: Option<Preset>,
     tried_fallback: bool,
@@ -402,6 +415,9 @@ impl App {
             first_start: true,
             skip_default_preset: opts.skip_default_preset,
             reload_chain_on_start: false,
+            recovering: None,
+            recovery_start: false,
+            more_inputs: false,
             restored,
             tried_fallback: false,
             embed_available: editor_host.is_some(),
@@ -1332,6 +1348,7 @@ impl App {
         while let Ok(e) = self.engine.events().try_recv() {
             self.on_engine_event(e);
         }
+        self.take_more_inputs();
         self.animate_meters();
         self.show_take_time();
         let host_events: Vec<HostEvent> = self
@@ -1566,13 +1583,44 @@ impl App {
         self.save_settings();
         self.capture_states();
         self.hide_editor();
+        self.recovery_start = false;
+        self.reload_chain();
+        self.refresh_audio_options();
+    }
+
+    /// Starts the engine and then loads the chain on it.
+    fn reload_chain(&mut self) {
         self.reload_chain_on_start = true;
         for r in self.runtime.values_mut() {
             r.status = SlotStatus::Loading;
         }
         self.refresh_slots();
         self.start_engine();
-        self.refresh_audio_options();
+    }
+
+    /// Looks for the JACK server that went away, until it is back.
+    fn await_server(&self) {
+        if let Some(delay) = self.recovering {
+            self.engine.send(Command::AwaitServer { delay });
+        }
+    }
+
+    /// Restarts the engine when the input device has inputs that it only gets
+    /// that way, but never during a take.
+    fn take_more_inputs(&mut self) {
+        if !self.more_inputs || !self.engine_running || self.is_recording() {
+            return;
+        }
+        self.more_inputs = false;
+        self.restart_engine();
+        self.toast(
+            "The input device has more inputs now: restarting the audio engine",
+            false,
+        );
+    }
+
+    fn is_recording(&self) -> bool {
+        self.recorder.as_ref().is_some_and(|r| r.recording())
     }
 
     fn reconnect(&mut self) {
@@ -1675,6 +1723,11 @@ impl App {
             } => {
                 self.engine_running = true;
                 self.engine_driver = driver.clone();
+                self.more_inputs = false;
+                self.recovering = None;
+                if std::mem::take(&mut self.recovery_start) {
+                    self.toast("The audio server is back", false);
+                }
                 self.format = ((0, 0), Instant::now(), true);
                 let ui = self.ui();
                 let o = ui.global::<Options>();
@@ -1735,18 +1788,40 @@ impl App {
                     let mut cfg = self.engine_config();
                     cfg.driver = "ALSA".into();
                     self.engine.send(Command::Start(cfg));
+                } else if std::mem::take(&mut self.recovery_start) {
+                    // The server is there but does not take Carlita yet: try
+                    // again, less and less often, without a message each time.
+                    log::warn!("the audio server is back, but: {err}");
+                    self.chain_stopped();
+                    self.recovering = self.recovering.map(|d| (d * 2).min(RECOVER_MAX));
+                    self.await_server();
                 } else {
                     // Its device list is still the last driver's.
                     self.engine.send(Command::QueryDrivers);
                     self.chain_stopped();
+                    // Not once another driver was picked.
+                    self.recovering = self
+                        .recovering
+                        .filter(|_| is_jack(&self.settings.audio.driver));
+                    self.await_server();
                     self.toast(format!("Audio engine failed to start: {err}"), true);
                     self.set_editor_message(
                         "Audio engine is not running",
-                        &format!("{err}\n\nOpen options → Audio to pick another driver."),
+                        &format!(
+                            "{err}\n\n{}Open options → Audio to pick another driver.",
+                            if self.recovering.is_some() {
+                                "Carlita goes on by itself once the audio server is back.\n"
+                            } else {
+                                ""
+                            }
+                        ),
                     );
                 }
             }
             Event::Lost { message, states } => {
+                if let Some(r) = &mut self.recorder {
+                    r.server_lost();
+                }
                 // `Stopped` follows. The next start loads the rig again.
                 self.keep_states(states);
                 self.hide_editor();
@@ -1756,19 +1831,41 @@ impl App {
                     .global::<Options>()
                     .set_engine_status(ss(format!("Audio engine stopped: {message}")));
                 self.toast(format!("The audio stopped: {message}"), true);
+                self.recovering = is_jack(&self.engine_driver).then_some(RECOVER_FIRST);
+                let next = if self.recovering.is_some() {
+                    "Carlita goes on by itself once it is back.\n\
+                     Open options → Audio to pick another driver."
+                } else {
+                    "Open options → Audio to start the engine again."
+                };
                 self.set_editor_message(
                     "Audio engine is not running",
-                    &format!(
-                        "{message}. Your plugins and their settings are kept.\n\n\
-                         Open options → Audio to start the engine again."
-                    ),
+                    &format!("{message}. Your plugins and their settings are kept.\n\n{next}"),
                 );
+            }
+            Event::ServerBack => {
+                if self.recovering.is_some() && !self.engine_running {
+                    self.recovery_start = true;
+                    self.reload_chain();
+                }
+            }
+            Event::MoreInputs(waiting) => {
+                self.more_inputs = waiting;
+                if waiting && self.is_recording() {
+                    self.toast(
+                        "The input device has more inputs now: they come in after this take",
+                        false,
+                    );
+                }
             }
             Event::Stopped => {
                 self.engine_running = false;
                 self.ui().global::<Options>().set_server_buffer(0);
                 self.engine_driver.clear();
+                self.more_inputs = false;
                 self.drop_recorder();
+                // Not before the recorder's own JACK client is closed.
+                self.await_server();
                 self.refresh_recording();
                 self.ui().global::<Options>().set_engine_running(false);
             }
@@ -3368,10 +3465,20 @@ impl App {
         }
         match kind {
             Prompt::SaveAs => {
-                if text.trim().is_empty() {
+                let name = text.trim();
+                if name.is_empty() {
                     self.toast("Please enter a name", true);
+                } else if self.presets.exists(name)
+                    && self.settings.current_preset.as_deref() != Some(name)
+                {
+                    self.open_confirm(
+                        Confirm::ReplacePreset(name.to_string()),
+                        format!(
+                            "There is a preset \"{name}\" already. Replace it with this chain?"
+                        ),
+                    );
                 } else {
-                    self.save_preset(&text);
+                    self.save_preset(name);
                 }
             }
             Prompt::Rename(old) => match self.presets.rename(&old, &text) {
@@ -3458,6 +3565,7 @@ impl App {
                 self.refresh_presets();
                 self.refresh_slots();
             }
+            Confirm::ReplacePreset(name) => self.save_preset(&name),
             Confirm::DeleteTrack(id) => {
                 let Some((index, track)) = self.rig.remove_track(id) else {
                     return;
@@ -4337,7 +4445,7 @@ impl App {
     /// project, the engine and the tracks. A take being recorded keeps the
     /// tracks it started with.
     fn sync_recorder(&mut self) {
-        if self.recorder.as_ref().is_some_and(|r| r.recording()) {
+        if self.is_recording() {
             return;
         }
         if self.project.is_none() || self.recording_blocked().is_some() {
@@ -4385,7 +4493,7 @@ impl App {
     }
 
     fn open_project(&mut self, path: PathBuf) {
-        if self.recorder.as_ref().is_some_and(|r| r.recording()) {
+        if self.is_recording() {
             return;
         }
         if let Err(e) = std::fs::create_dir_all(&path) {

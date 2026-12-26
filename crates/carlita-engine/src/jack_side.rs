@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// The meter client's name. "Carlita." keeps it out of the device lists.
 pub const METER_CLIENT: &str = "Carlita.meters";
+/// The client that only looks whether there is a server.
+const PROBE_CLIENT: &str = "Carlita.probe";
 /// The most channels it meters.
 pub const MAX_METERED: usize = 64;
 
@@ -74,6 +76,16 @@ pub struct JackSide {
     changed: Arc<AtomicBool>,
     /// Audio cycles the meter has run.
     cycles: Arc<AtomicU32>,
+}
+
+/// Whether there is a JACK server, without starting one.
+pub fn server_runs() -> bool {
+    // Asked again and again while there is none, which libjack would log each
+    // time.
+    jack::set_logger(jack::LoggerType::None);
+    let found = Client::new(PROBE_CLIENT, ClientOptions::NO_START_SERVER).is_ok();
+    jack::set_logger(jack::LoggerType::Log);
+    found
 }
 
 impl JackSide {

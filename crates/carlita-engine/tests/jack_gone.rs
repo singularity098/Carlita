@@ -156,8 +156,19 @@ fn survives_the_server_going_away() {
         assert_eq!(states.len(), 4);
         assert!(states.iter().all(|(_, s)| s.is_some()), "{states:?}");
 
-        // Back on a new server, with what the plugins were set to.
+        // It says when there is a server again, not before.
+        engine.send(Command::AwaitServer {
+            delay: Duration::ZERO,
+        });
+        std::thread::sleep(Duration::from_millis(1300));
+        let early: Vec<Event> = engine.events().try_iter().collect();
+        assert!(early.is_empty(), "{early:?}");
         server = Server::start().unwrap();
+        wait_for(&engine, "the new server", |e| {
+            matches!(e, Event::ServerBack)
+        });
+
+        // Back on it, with what the plugins were set to.
         start(&engine, single);
         load_rig(
             &engine,

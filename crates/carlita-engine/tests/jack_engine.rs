@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 /// The stand-in interface: plays a steady level into its outputs (the
 /// hardware inputs tracks take) and measures what reaches its inputs.
 const DEVICE: &str = "testdev";
+/// One that is plugged in while the engine runs.
+const LATE_DEVICE: &str = "latedev";
 const LEVEL: f32 = 0.5;
 
 struct Device {
@@ -393,6 +395,7 @@ fn rig_on_jack() {
     undo_keeps_the_state(&engine);
     removing_the_last_load_ends_loading(&engine);
     placeholders_are_left_alone(&engine);
+    more_inputs_as_one_client(&engine);
 }
 
 /// The input device is picked while the engine runs: every one of its inputs
@@ -408,6 +411,60 @@ fn more_inputs_than_at_the_start(engine: &EngineHandle) {
             && m.hardware_inputs.iter().all(|l| (l - LEVEL).abs() < 0.01))
     });
     engine.send(Command::ProbeInputs { count: 0 });
+}
+
+/// As one JACK client, Carla gets its inputs when it starts: the engine tells
+/// when the device has more, once, and has them after the next start.
+fn more_inputs_as_one_client(engine: &EngineHandle) {
+    let start = || {
+        engine.send(Command::Start(EngineConfig {
+            driver: "JACK".into(),
+            isolate_plugins: false,
+            single_client: true,
+            input_client: LATE_DEVICE.into(),
+            output_client: LATE_DEVICE.into(),
+            ..Default::default()
+        }));
+        wait_for(engine, "start", |e| matches!(e, Event::Started { .. }));
+    };
+    start();
+    let (client, _) = Client::new(LATE_DEVICE, ClientOptions::NO_START_SERVER).unwrap();
+    let client = client.activate_async((), ()).unwrap();
+    let device = client.as_client();
+    let mut ports = Vec::new();
+    // One by one, as a device's ports come.
+    for k in 0..4 {
+        let name = format!("capture_{}", k + 1);
+        ports.push(device.register_port(&name, AudioOut::default()).unwrap());
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let told = |time: u64| {
+        let end = Instant::now() + Duration::from_millis(time);
+        let mut told = Vec::new();
+        while let Ok(e) = engine.events().recv_deadline(end) {
+            if let Event::MoreInputs(more) = e {
+                told.push(more);
+            }
+        }
+        told
+    };
+    assert_eq!(told(2500), [true]);
+    // Unplugged again: nothing to start again for.
+    let last = ports.split_off(1);
+    for p in last {
+        device.unregister_port(p).unwrap();
+    }
+    assert_eq!(told(500), [false]);
+    for k in 1..4 {
+        let name = format!("capture_{}", k + 1);
+        ports.push(device.register_port(&name, AudioOut::default()).unwrap());
+    }
+    assert_eq!(told(2000), [true]);
+    // Started again it has them all, and nothing more to tell.
+    start();
+    assert!(told(2000).is_empty());
+    engine.send(Command::Stop);
+    wait_for(engine, "stopped", |e| matches!(e, Event::Stopped));
 }
 
 fn first_parameter(engine: &EngineHandle, slot: SlotId) -> f32 {

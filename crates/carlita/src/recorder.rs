@@ -124,6 +124,10 @@ struct Take {
     dir: PathBuf,
     /// One per file, so FLAC encoding spreads over the cores.
     writers: Vec<std::thread::JoinHandle<WriterResult>>,
+    /// Nothing more comes for the writers, whether the audio side dropped
+    /// its buffers or not: once the JACK server is gone, the jack crate
+    /// leaks them with the client.
+    ended: Arc<AtomicBool>,
 }
 
 /// The recorder's JACK client, open while a project is.
@@ -242,10 +246,11 @@ impl Recorder {
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("could not create {}", dir.display()))?;
         match self.start_in(&dir, format) {
-            Ok(writers) => {
+            Ok((writers, ended)) => {
                 self.take = Some(Take {
                     dir: dir.clone(),
                     writers,
+                    ended,
                 });
                 Ok(dir)
             }
@@ -263,7 +268,7 @@ impl Recorder {
         &mut self,
         dir: &Path,
         format: RecordFormat,
-    ) -> Result<Vec<std::thread::JoinHandle<WriterResult>>> {
+    ) -> Result<(Vec<std::thread::JoinHandle<WriterResult>>, Arc<AtomicBool>)> {
         let names = file_names(&self.tracks);
         let mut prods = Vec::new();
         let mut sinks = Vec::new();
@@ -280,11 +285,13 @@ impl Recorder {
             prods.push(p);
             sinks.push((c, stem, file));
         }
+        let ended = Arc::new(AtomicBool::new(false));
         let mut writers = Vec::new();
         for sink in sinks {
+            let ended = ended.clone();
             let w = std::thread::Builder::new()
                 .name("carlita-recorder".into())
-                .spawn(move || write_files(vec![sink]));
+                .spawn(move || write_files(vec![sink], &ended));
             match w {
                 Ok(w) => writers.push(w),
                 Err(e) => {
@@ -303,7 +310,19 @@ impl Recorder {
         if self.to_rt.push(RtMsg::Start(prods)).is_err() {
             bail!("the recorder is not responding");
         }
-        Ok(writers)
+        Ok((writers, ended))
+    }
+
+    /// The JACK server went away: nothing comes back from the audio side any
+    /// more, so `stop` has nothing to wait for.
+    pub fn server_lost(&mut self) {
+        self.close_client();
+    }
+
+    fn close_client(&mut self) {
+        if let Some(c) = self.client.take() {
+            let _ = c.deactivate();
+        }
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -319,16 +338,16 @@ impl Recorder {
         let _ = self.to_rt.push(RtMsg::Stop);
         // The audio thread hands the buffers back within a cycle or two;
         // once they are dropped the writer finishes. Without a running
-        // JACK, nothing comes back: deactivating the client frees them.
+        // JACK, nothing comes back: with the client closed, nothing more is
+        // written either.
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             if self.from_rt.pop().is_ok() {
                 break;
             }
-            if Instant::now() > deadline {
-                if let Some(c) = self.client.take() {
-                    let _ = c.deactivate();
-                }
+            if self.client.is_none() || Instant::now() > deadline {
+                self.close_client();
+                take.ended.store(true, Ordering::Release);
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -361,9 +380,7 @@ impl Drop for Recorder {
         if self.take.is_some() {
             let _ = self.stop();
         }
-        if let Some(c) = self.client.take() {
-            let _ = c.deactivate();
-        }
+        self.close_client();
     }
 }
 
@@ -381,15 +398,18 @@ fn stream_layout(tracks: &[TrackSpec]) -> Vec<(usize, bool, usize)> {
     v
 }
 
-/// Writes what the audio thread sends until every buffer is dropped and
-/// empty.
-fn write_files(mut sinks: Vec<(Consumer<f32>, StemFile, PathBuf)>) -> WriterResult {
+/// Writes what the audio thread sends until every buffer is dropped (or the
+/// take has `ended` anyway) and empty.
+fn write_files(
+    mut sinks: Vec<(Consumer<f32>, StemFile, PathBuf)>,
+    ended: &AtomicBool,
+) -> WriterResult {
     let mut error: Option<String> = None;
     let mut last_flush = Instant::now();
     loop {
         let mut done = true;
         for (c, stem, file) in sinks.iter_mut() {
-            let abandoned = c.is_abandoned();
+            let abandoned = c.is_abandoned() || ended.load(Ordering::Acquire);
             let n = c.slots();
             if n > 0 {
                 if let Ok(chunk) = c.read_chunk(n) {
@@ -516,11 +536,27 @@ mod tests {
             p.push(s).unwrap();
         }
         drop(p);
-        write_files(vec![(c, wav, file.clone())]).unwrap();
+        write_files(vec![(c, wav, file.clone())], &AtomicBool::new(false)).unwrap();
         let r = hound::WavReader::open(&file).unwrap();
         assert_eq!(r.duration(), 2);
         let s: Vec<f32> = r.into_samples().map(|s| s.unwrap()).collect();
         assert_eq!(s, vec![0.1, -0.1, 0.2, -0.2]);
+    }
+
+    /// The JACK server went away during a take: its buffers are never
+    /// dropped, and what was recorded has to be saved all the same.
+    #[test]
+    fn writer_ends_with_the_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.wav");
+        let wav = StemFile::create(&file, RecordFormat::Wav, 2, 48_000).unwrap();
+        let (mut p, c) = RingBuffer::new(64);
+        for s in [0.1f32, -0.1] {
+            p.push(s).unwrap();
+        }
+        write_files(vec![(c, wav, file.clone())], &AtomicBool::new(true)).unwrap();
+        assert_eq!(hound::WavReader::open(&file).unwrap().duration(), 1);
+        drop(p);
     }
 
     #[test]

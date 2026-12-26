@@ -553,6 +553,10 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if root.confirm-text != "" {
+                // Held down since the prompt before it: not an answer.
+                if e.text == Key.Return && e.repeat {
+                    return accept;
+                }
                 if e.text == Key.Return {
                     root.confirm-text = "";
                     root.confirm-done(true);

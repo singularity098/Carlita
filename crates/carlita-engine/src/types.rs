@@ -77,6 +77,14 @@ pub struct PluginLoad {
 pub enum Command {
     Start(EngineConfig),
     Stop,
+    /// Look for a JACK server until there is one, first after `delay`, and
+    /// then send [`Event::ServerBack`]. For when the engine lost its server;
+    /// starting (or stopping) it ends the search. Only once no other JACK
+    /// client of the process is left from the lost server: the first one to
+    /// open makes libjack close those, which can end the process.
+    AwaitServer {
+        delay: std::time::Duration,
+    },
     QueryDrivers,
     /// Set the xrun count back to zero.
     ClearXruns,
@@ -320,6 +328,12 @@ pub enum Event {
         message: String,
         states: Vec<(SlotId, Option<String>)>,
     },
+    /// There is a JACK server again (see [`Command::AwaitServer`]).
+    ServerBack,
+    /// Whether the input device has more inputs than the engine can take
+    /// before it starts again: as one JACK client, Carla gets its inputs
+    /// when it starts. Sent when that changes.
+    MoreInputs(bool),
     Drivers(Vec<DriverInfo>),
     Clients(Vec<ClientInfo>),
     /// The hardware inputs and MIDI devices tracks can pick from, sent when

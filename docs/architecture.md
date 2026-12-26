@@ -110,9 +110,14 @@
 * **Losing the audio server.** When the JACK server goes away, the engine
   keeps every plugin's state and closes its JACK clients at once, before
   anything opens a new one: libjack would otherwise end the whole process.
-  The chain stays on screen ("Not running") until the engine is started
-  again on the Audio page. `tests/jack_gone.rs` does this to a server of its
-  own.
+  The chain stays on screen ("Not running"). Once the app has closed the
+  recorder's client too (a take is saved as far as it got), it has the engine
+  look for a server every second, without starting one, and starts again on
+  it by itself. `tests/jack_gone.rs` does this to a server of its own.
+* **More inputs than at the start.** As one JACK client, Carla gets its
+  inputs when it starts. When the input device has more later (it was plugged
+  in after Carlita started), the app restarts the engine, after the take if
+  one is being recorded. With a client per plugin nothing has to restart.
 * **Xrun log.** The engine notes each command it gets, and the UI notes
   what the user does that the engine does not see (sidebars sliding,
   options pages), in `Command::Note`. When the xrun count goes up, a line

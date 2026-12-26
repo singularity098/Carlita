@@ -2,7 +2,7 @@
 
 use crate::carla::{self, Host, RawCallback};
 use crate::hidden::HiddenDisplay;
-use crate::jack_side::{without_monitors, JackSide, MAX_METERED};
+use crate::jack_side::{server_runs, without_monitors, JackSide, MAX_METERED};
 use crate::types::*;
 use crate::xrun_log::XrunLog;
 use carla_sys as sys;
@@ -24,6 +24,11 @@ const KILLED_DELAY: Duration = Duration::from_millis(500);
 const PARAM_TEXT_INTERVAL: Duration = Duration::from_millis(60);
 /// How long a hidden display outlives its plugin (see `retire_display`).
 const RETIRE_DELAY: Duration = Duration::from_secs(2);
+/// How often to look for the JACK server that went away.
+const SERVER_CHECK: Duration = Duration::from_secs(1);
+/// How long the input device's new inputs have to stay the same in number
+/// before they count: a device's ports come one by one.
+const INPUTS_SETTLE: Duration = Duration::from_secs(1);
 /// What Carla says when a plugin's JACK client was closed, and when its own
 /// was: the server stopped.
 const KILLED_BY_JACK: &str = "Killed by JACK";
@@ -366,6 +371,11 @@ struct Engine {
     xrun_log: XrunLog,
     /// The audio stopped by itself, and why. Dealt with between commands.
     lost: Option<String>,
+    /// When to look for the JACK server next (`Command::AwaitServer`).
+    await_server: Option<Instant>,
+    /// As one JACK client: how many inputs the input device has, when that is
+    /// more than Carla got, and since when (None: the UI was told).
+    more_inputs: Option<(usize, Option<Instant>)>,
     /// Plugins whose JACK client was closed, and when (`KILLED_DELAY`).
     killed: Vec<(SlotId, Instant)>,
     /// The plugin removed last and its state then: an undo adds it again
@@ -416,6 +426,8 @@ impl Engine {
             retired: Vec::new(),
             xrun_log: XrunLog::new(),
             lost: None,
+            await_server: None,
+            more_inputs: None,
             killed: Vec::new(),
             last_removed: None,
             watched: None,
@@ -451,6 +463,7 @@ impl Engine {
 
     fn tick(&mut self) {
         if !self.running {
+            self.look_for_server();
             return;
         }
         self.host.idle();
@@ -485,6 +498,7 @@ impl Engine {
         if self.dirty {
             self.rewire();
         }
+        self.tell_more_inputs();
         if self.last_meters.elapsed() >= self.meter_interval {
             self.last_meters = Instant::now();
             let m = self.meters();
@@ -569,7 +583,15 @@ impl Engine {
         }
         match cmd {
             Command::Start(config) => self.start(config),
-            Command::Stop => self.stop(),
+            Command::Stop => {
+                self.await_server = None;
+                self.stop();
+            }
+            Command::AwaitServer { delay } => {
+                if !self.running {
+                    self.await_server = Some(Instant::now() + delay);
+                }
+            }
             Command::ClearXruns => {
                 if self.running {
                     self.host.clear_xruns();
@@ -796,6 +818,7 @@ impl Engine {
         if self.running {
             self.stop();
         }
+        self.await_server = None;
         let jack = is_jack_driver(&config.driver);
         // Under JACK every plugin gets its own JACK client, so each track
         // can take any hardware inputs and MIDI devices. Or Carla runs as a
@@ -1050,6 +1073,7 @@ impl Engine {
         self.pending_loads.clear();
         self.loading_rig = false;
         self.lost = None;
+        self.more_inputs = None;
         self.killed.clear();
         self.last_removed = None;
         self.watched = None;
@@ -1080,6 +1104,18 @@ impl Engine {
         self.emit(Event::Lost { message, states });
         self.stop();
         true
+    }
+
+    fn look_for_server(&mut self) {
+        if self.await_server.is_none_or(|t| Instant::now() < t) {
+            return;
+        }
+        if server_runs() {
+            self.await_server = None;
+            self.emit(Event::ServerBack);
+        } else {
+            self.await_server = Some(Instant::now() + SERVER_CHECK);
+        }
     }
 
     /// Plugins whose JACK client was closed while the server went on count
@@ -2155,6 +2191,40 @@ impl Engine {
         }
     }
 
+    /// As one JACK client: notes when the input device has more inputs than
+    /// Carla got when it started (it was plugged in later, say).
+    ///
+    /// Compared with what Carla was asked for, not with what it has: one
+    /// without Carlita's patch never gets more than two.
+    fn note_more_inputs(&mut self) {
+        let Some(j) = self.jack.as_ref().filter(|_| self.single) else {
+            return;
+        };
+        let inputs = j
+            .hardware_inputs(&self.config.input_client)
+            .len()
+            .min(MAX_METERED);
+        if inputs <= j.meter_count() {
+            if let Some((_, None)) = self.more_inputs.take() {
+                self.emit(Event::MoreInputs(false));
+            }
+        } else if self.more_inputs.is_none_or(|(n, _)| n != inputs) {
+            self.more_inputs = Some((inputs, Some(Instant::now())));
+        }
+    }
+
+    /// Tells the UI about them once their number has settled and the rig has
+    /// loaded.
+    fn tell_more_inputs(&mut self) {
+        let Some((inputs, Some(since))) = self.more_inputs else {
+            return;
+        };
+        if since.elapsed() >= INPUTS_SETTLE && self.pending_loads.is_empty() && !self.loading_rig {
+            self.more_inputs = Some((inputs, None));
+            self.emit(Event::MoreInputs(true));
+        }
+    }
+
     /// Changes only the connections that differ from the layout. New
     /// connections are made before old ones are removed, so a move never
     /// leaves a gap in the signal.
@@ -2193,6 +2263,7 @@ impl Engine {
             self.dirty = dirty;
         }
         self.fit_meters();
+        self.note_more_inputs();
         self.rewire_jack();
         self.emit_hardware();
     }
