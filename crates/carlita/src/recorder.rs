@@ -188,9 +188,11 @@ impl Recorder {
         &self.name
     }
 
-    /// Whether the client has the inputs `tracks` need (names aside).
+    /// Whether the client has the inputs `tracks` need (names aside), and is
+    /// still there: `stop` gives up on one that no longer answers.
     pub fn fits(&self, tracks: &[TrackSpec]) -> bool {
-        self.tracks.len() == tracks.len()
+        self.client.is_some()
+            && self.tracks.len() == tracks.len()
             && self.tracks.iter().zip(tracks).all(|(a, b)| {
                 a.id == b.id && a.dry_channels.min(MAX_CHANNELS) == b.dry_channels.min(MAX_CHANNELS)
             })
@@ -239,6 +241,29 @@ impl Recorder {
         let dir = next_take_dir(project)?;
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("could not create {}", dir.display()))?;
+        match self.start_in(&dir, format) {
+            Ok(writers) => {
+                self.take = Some(Take {
+                    dir: dir.clone(),
+                    writers,
+                });
+                Ok(dir)
+            }
+            Err(e) => {
+                // Nothing was recorded: no folder of empty files either.
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    /// Makes the take's files in `dir`, a new folder, and starts recording
+    /// into them.
+    fn start_in(
+        &mut self,
+        dir: &Path,
+        format: RecordFormat,
+    ) -> Result<Vec<std::thread::JoinHandle<WriterResult>>> {
         let names = file_names(&self.tracks);
         let mut prods = Vec::new();
         let mut sinks = Vec::new();
@@ -278,11 +303,7 @@ impl Recorder {
         if self.to_rt.push(RtMsg::Start(prods)).is_err() {
             bail!("the recorder is not responding");
         }
-        self.take = Some(Take {
-            dir: dir.clone(),
-            writers,
-        });
-        Ok(dir)
+        Ok(writers)
     }
 
     pub fn set_paused(&self, paused: bool) {

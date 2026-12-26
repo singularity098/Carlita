@@ -240,7 +240,8 @@ component AudioPage inherits VerticalLayout {
         background: Options.engine-running ? Theme.surface-2 : Theme.danger.transparentize(80%);
         border-width: 1px;
         border-color: Options.engine-running ? Theme.border-strong : Theme.danger.transparentize(40%);
-        height: 86px;
+        // Grows with a long error.
+        min-height: 86px;
         VerticalLayout {
             padding: Theme.pad;
             Text {
@@ -905,55 +906,58 @@ export component OptionsPanel inherits Rectangle {
         Rectangle {
             width: 92px;
             background: #00000066;
-            VerticalLayout {
-                padding-top: 8px;
-                spacing: 2px;
-                alignment: start;
-                for p[i] in root.pages: Rectangle {
-                    height: 76px;
-                    background: i == root.page ? Theme.pressed : transparent;
-                    Rectangle {
-                        x: 0;
-                        width: 4px;
-                        background: i == root.page ? Theme.paint : transparent;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 6px;
-                        HorizontalLayout {
-                            alignment: center;
-                            Icon {
-                                width: 26px;
-                                height: 26px;
-                                solid: p.solid;
-                                line: p.line;
-                                weight: 1.8;
-                                tint: i == root.page ? #ffffff : #ffffffa6;
-                            }
-                        }
-                        Text {
-                            text: p.label;
-                            font-size: 12px;
-                            font-weight: Theme.regular;
-                            horizontal-alignment: center;
-                            color: i == root.page ? Theme.text : Theme.text-dim;
-                        }
-                    }
-                    TouchArea {
-                        clicked => {
-                            root.page = i;
-                            root.page-opened(i);
+            // Scrolls on screens too short for every section.
+            Flickable {
+                content-height: max(self.height, rail.preferred-height);
+                // Swipe right on the rail closes the panel. Under the
+                // sections, so it never takes a tap from one.
+                TouchArea {
+                    moved => {
+                        if self.mouse-x - self.pressed-x > 60px {
+                            root.close();
                         }
                     }
                 }
-            }
-            // Swipe right on the rail closes the panel.
-            TouchArea {
-                y: parent.height - 120px;
-                height: 120px;
-                moved => {
-                    if self.mouse-x - self.pressed-x > 60px {
-                        root.close();
+                rail := VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 2px;
+                    alignment: start;
+                    for p[i] in root.pages: Rectangle {
+                        height: 76px;
+                        background: i == root.page ? Theme.pressed : transparent;
+                        Rectangle {
+                            x: 0;
+                            width: 4px;
+                            background: i == root.page ? Theme.paint : transparent;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                alignment: center;
+                                Icon {
+                                    width: 26px;
+                                    height: 26px;
+                                    solid: p.solid;
+                                    line: p.line;
+                                    weight: 1.8;
+                                    tint: i == root.page ? #ffffff : #ffffffa6;
+                                }
+                            }
+                            Text {
+                                text: p.label;
+                                font-size: 12px;
+                                font-weight: Theme.regular;
+                                horizontal-alignment: center;
+                                color: i == root.page ? Theme.text : Theme.text-dim;
+                            }
+                        }
+                        TouchArea {
+                            clicked => {
+                                root.page = i;
+                                root.page-opened(i);
+                            }
+                        }
                     }
                 }
             }

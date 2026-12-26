@@ -21,6 +21,8 @@ pub use preset::{Preset, PresetStore};
 pub use rig::{Rig, Track, TrackId, TrackInput, TrackMidi};
 pub use settings::Settings;
 
+use std::io::Write;
+
 /// Reads a JSON file, returning `Ok(None)` when it does not exist.
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
     path: &std::path::Path,
@@ -34,6 +36,8 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
 
 /// Writes a JSON file atomically (write to a temp file, then rename), so a
 /// power cut on stage never leaves a half-written preset or settings file.
+/// The data is on the disk before the rename: without that, a power cut
+/// shortly after a save could leave the new name on an empty file.
 pub(crate) fn write_json<T: serde::Serialize>(
     path: &std::path::Path,
     value: &T,
@@ -42,7 +46,25 @@ pub(crate) fn write_json<T: serde::Serialize>(
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(&serde_json::to_vec_pretty(value)?)?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, path)?;
+    // And the rename itself. Not every file system can do this; the file is
+    // whole either way.
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
     Ok(())
+}
+
+/// Sets a file that cannot be read aside (as `<name>.unreadable`) before it
+/// is replaced by a fresh one, so what was in it can still be rescued.
+pub(crate) fn keep_unreadable(path: &std::path::Path) {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".unreadable");
+    if let Err(e) = std::fs::copy(path, &name) {
+        log::warn!("could not keep a copy of {}: {e}", path.display());
+    }
 }

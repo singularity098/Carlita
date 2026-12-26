@@ -2,7 +2,7 @@
 
 use crate::carla::{self, Host, RawCallback};
 use crate::hidden::HiddenDisplay;
-use crate::jack_side::{without_monitors, JackSide};
+use crate::jack_side::{without_monitors, JackSide, MAX_METERED};
 use crate::types::*;
 use crate::xrun_log::XrunLog;
 use carla_sys as sys;
@@ -10,12 +10,24 @@ use carlita_core::discovery::default_search_paths;
 use carlita_core::rig::{self, LinkKind, Node, NodeIo, PortSel, RigLayout};
 use carlita_core::{BinaryArch, PluginFormat, SlotId, TrackId};
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(16);
 const METER_INTERVAL: Duration = Duration::from_millis(33);
 const CONNECT_DELAY: Duration = Duration::from_millis(400);
+/// How long a plugin whose JACK client was closed waits before it counts as
+/// crashed: when the whole server went away, word of that follows.
+const KILLED_DELAY: Duration = Duration::from_millis(500);
+/// How often the text of a parameter that changed is read again. A plugin in
+/// its own process has to be asked and waited for.
+const PARAM_TEXT_INTERVAL: Duration = Duration::from_millis(60);
+/// How long a hidden display outlives its plugin (see `retire_display`).
+const RETIRE_DELAY: Duration = Duration::from_secs(2);
+/// What Carla says when a plugin's JACK client was closed, and when its own
+/// was: the server stopped.
+const KILLED_BY_JACK: &str = "Killed by JACK";
+const JACK_STOPPED: &str = "Carla has been killed by JACK";
 /// PipeWire's per-client settings for libjack that give a buffer size.
 /// Carlita sets the first for its own client while the engine starts; if the
 /// user set either, it leaves them alone.
@@ -263,6 +275,38 @@ fn clean_name(name: &str, max: usize) -> String {
 /// unused there).
 const PLUGIN_HAS_CUSTOM_RESIZABLE_UI: u32 = 0x8000;
 
+/// Brings callbacks from before Carla removed plugin `removed` in line with
+/// the plugin ids since: the ones about it go, later plugins move down.
+fn renumber(queued: &mut VecDeque<RawCallback>, removed: u32) {
+    // Carla reports the removal itself, in order with the rest.
+    let Some(end) = queued
+        .iter()
+        .rposition(|c| c.action == sys::ENGINE_CALLBACK_PLUGIN_REMOVED)
+    else {
+        return;
+    };
+    let mut k = 0;
+    queued.retain_mut(|c| {
+        k += 1;
+        // Of the others, the id is a patchbay group, or means nothing.
+        let names_plugin = matches!(
+            c.action,
+            sys::ENGINE_CALLBACK_PLUGIN_UNAVAILABLE
+                | sys::ENGINE_CALLBACK_UI_STATE_CHANGED
+                | sys::ENGINE_CALLBACK_EMBED_UI_RESIZED
+                | sys::ENGINE_CALLBACK_PARAMETER_VALUE_CHANGED
+        ) || (c.action == sys::ENGINE_CALLBACK_ERROR && c.plugin_id > 0);
+        if k > end || !names_plugin {
+            return true;
+        }
+        if c.plugin_id > removed {
+            c.plugin_id -= 1;
+            return true;
+        }
+        c.plugin_id < removed
+    });
+}
+
 fn is_input(hints: u32) -> bool {
     hints & sys::PATCHBAY_PORT_IS_INPUT != 0
 }
@@ -277,6 +321,8 @@ struct Engine {
     host: Host,
     events: Sender<Event>,
     raw_rx: Receiver<RawCallback>,
+    /// Callbacks taken from `raw_rx` but not handled yet (`slot_removed`).
+    queued: VecDeque<RawCallback>,
     // Boxed so its address stays stable for Carla's callback pointer.
     raw_tx: Box<Sender<RawCallback>>,
     running: bool,
@@ -315,7 +361,20 @@ struct Engine {
     state_dir: tempfile::TempDir,
     /// The hidden X servers of plugins that run on one.
     hidden: HashMap<SlotId, HiddenDisplay>,
+    /// Displays whose plugin is gone, and since when (`retire_display`).
+    retired: Vec<(HiddenDisplay, Instant)>,
     xrun_log: XrunLog,
+    /// The audio stopped by itself, and why. Dealt with between commands.
+    lost: Option<String>,
+    /// Plugins whose JACK client was closed, and when (`KILLED_DELAY`).
+    killed: Vec<(SlotId, Instant)>,
+    /// The plugin removed last and its state then: an undo adds it again
+    /// before the UI has that state.
+    last_removed: Option<(SlotId, String)>,
+    /// The plugin whose parameters the UI shows, and the ones that changed
+    /// since their text was read.
+    watched: Option<(SlotId, BTreeSet<u32>)>,
+    last_param_text: Instant,
 }
 
 impl Engine {
@@ -328,6 +387,7 @@ impl Engine {
             host,
             events,
             raw_rx,
+            queued: VecDeque::new(),
             raw_tx,
             running: false,
             multi: false,
@@ -353,7 +413,13 @@ impl Engine {
                 .tempdir()
                 .expect("temp dir"),
             hidden: HashMap::new(),
+            retired: Vec::new(),
             xrun_log: XrunLog::new(),
+            lost: None,
+            killed: Vec::new(),
+            last_removed: None,
+            watched: None,
+            last_param_text: Instant::now(),
         }
     }
 
@@ -388,7 +454,13 @@ impl Engine {
             return;
         }
         self.host.idle();
+        self.retired.retain(|(_, at)| at.elapsed() < RETIRE_DELAY);
         self.drain();
+        if self.check_lost() {
+            return;
+        }
+        self.crash_killed();
+        self.send_param_text();
         if self.connect_at.is_some_and(|t| Instant::now() >= t) {
             self.connect_at = None;
             self.emit_clients();
@@ -404,10 +476,11 @@ impl Engine {
         // Load queued plugins one per tick so the UI keeps updating.
         if let Some(load) = self.pending_loads.pop_front() {
             self.add_plugin(load);
-            if self.pending_loads.is_empty() && self.loading_rig {
-                self.loading_rig = false;
-                self.emit(Event::RigLoaded);
-            }
+        }
+        // Also when the last one waiting was removed instead of loaded.
+        if self.pending_loads.is_empty() && self.loading_rig {
+            self.loading_rig = false;
+            self.emit(Event::RigLoaded);
         }
         if self.dirty {
             self.rewire();
@@ -487,6 +560,10 @@ impl Engine {
     }
 
     fn handle(&mut self, cmd: Command) {
+        // Whatever Carla said until now is about the plugins as they are,
+        // and a command must not run on an engine that is gone.
+        self.drain();
+        self.check_lost();
         if let Some(text) = self.command_text(&cmd) {
             self.xrun_log.note(text);
         }
@@ -518,10 +595,6 @@ impl Engine {
                 if self.require_running() {
                     self.loading_rig = true;
                     self.pending_loads = loads.into();
-                    if self.pending_loads.is_empty() {
-                        self.loading_rig = false;
-                        self.emit(Event::RigLoaded);
-                    }
                 }
             }
             Command::ClearRig => self.clear_rig(),
@@ -531,7 +604,10 @@ impl Engine {
                 headless,
                 isolate,
             } => {
-                if let Some(i) = self.index_of(slot) {
+                if let Some(l) = self.pending_loads.iter_mut().find(|l| l.slot == slot) {
+                    l.headless = headless;
+                    l.isolate = isolate;
+                } else if let Some(i) = self.index_of(slot) {
                     if !self.slots[i].placeholder {
                         self.save_state_of(i);
                     }
@@ -563,15 +639,18 @@ impl Engine {
                 }
             }
             Command::QueryParameters { slot } => {
-                if let Some(i) = self.index_of(slot) {
+                // A placeholder's own parameters are not the plugin's.
+                if let Some(i) = self.loaded_index_of(slot) {
                     let n = self.host.parameter_count(i as u32).min(512);
                     let params = (0..n).map(|p| self.host.parameter(i as u32, p)).collect();
+                    self.watched = Some((slot, BTreeSet::new()));
                     self.emit(Event::Parameters { slot, params });
                 }
             }
             Command::SetParameter { slot, index, value } => {
-                if let Some(i) = self.index_of(slot) {
+                if let Some(i) = self.loaded_index_of(slot) {
                     self.host.set_parameter(i as u32, index, value);
+                    self.watch_param(slot, index);
                 }
             }
             Command::SendNote {
@@ -582,7 +661,7 @@ impl Engine {
                 velocity,
             } => {
                 let target = match slot {
-                    Some(s) => self.index_of(s),
+                    Some(s) => self.loaded_index_of(s),
                     None => self.first_midi_plugin(track),
                 };
                 if let Some(i) = target {
@@ -644,6 +723,44 @@ impl Engine {
         self.slots
             .iter()
             .position(|s| s.owner == Owner::Plugin(slot))
+    }
+
+    /// `index_of`, but not for a plugin that a placeholder stands in for.
+    fn loaded_index_of(&self, slot: SlotId) -> Option<usize> {
+        self.index_of(slot).filter(|i| !self.slots[*i].placeholder)
+    }
+
+    /// Notes that a parameter changed, for `send_param_text`.
+    fn watch_param(&mut self, slot: SlotId, index: u32) {
+        if let Some((_, changed)) = self.watched.as_mut().filter(|(s, _)| *s == slot) {
+            changed.insert(index);
+        }
+    }
+
+    /// Reads the text of a parameter that changed again, one at a time.
+    fn send_param_text(&mut self) {
+        if self.last_param_text.elapsed() < PARAM_TEXT_INTERVAL {
+            return;
+        }
+        let Some((slot, changed)) = self.watched.as_mut() else {
+            return;
+        };
+        let Some(index) = changed.pop_first() else {
+            return;
+        };
+        let slot = *slot;
+        self.last_param_text = Instant::now();
+        let Some(i) = self.loaded_index_of(slot) else {
+            return;
+        };
+        if index < self.host.parameter_count(i as u32) {
+            let p = self.host.parameter(i as u32, index);
+            self.emit(Event::ParameterText {
+                slot,
+                index,
+                text: p.display_text(),
+            });
+        }
     }
 
     fn slot_of(&self, owner: Owner) -> Option<&Slot> {
@@ -753,9 +870,8 @@ impl Engine {
             config.sample_rate as i32,
             None,
         );
-        if !config.device.is_empty() {
-            h.set_option(sys::ENGINE_OPTION_AUDIO_DEVICE, 0, Some(&config.device));
-        }
+        // Empty is the driver's default device. Carla keeps the last one set.
+        h.set_option(sys::ENGINE_OPTION_AUDIO_DEVICE, 0, Some(&config.device));
         h.set_option(
             sys::ENGINE_OPTION_PATH_BINARIES,
             0,
@@ -817,6 +933,9 @@ impl Engine {
         self.external.clear();
         self.view = View::Internal;
         self.hardware = None;
+        self.lost = None;
+        // Left over from a start that failed.
+        self.discard_callbacks();
         self.config = config.clone();
         if let Some((ins, outs)) = carla_ports {
             std::env::set_var(PATCHBAY_INS_ENV, ins.to_string());
@@ -922,6 +1041,7 @@ impl Engine {
         self.host.close();
         self.jack = None;
         self.hidden.clear();
+        self.retired.clear();
         self.running = false;
         self.multi = false;
         self.single = false;
@@ -929,21 +1049,69 @@ impl Engine {
         self.slots.clear();
         self.pending_loads.clear();
         self.loading_rig = false;
+        self.lost = None;
+        self.killed.clear();
+        self.last_removed = None;
+        self.watched = None;
         self.connect_at = None;
         self.dirty = false;
-        while self.raw_rx.try_recv().is_ok() {}
+        self.discard_callbacks();
         self.internal.clear();
         self.external.clear();
         self.view = View::Internal;
         self.emit(Event::Stopped);
     }
 
+    /// Stops the engine if the audio stopped by itself (the JACK server went
+    /// away), after handing over every plugin's state: they are all still
+    /// there, only their audio is not. Returns whether it did.
+    ///
+    /// Nothing may open a JACK client before that. Once the server is gone,
+    /// the next client to open makes libjack close every other one the
+    /// process has, and it aborts the process if one of them is still being
+    /// told that it was shut down.
+    fn check_lost(&mut self) -> bool {
+        let Some(message) = self.lost.take().filter(|_| self.running) else {
+            return false;
+        };
+        log::error!("the audio engine stopped by itself: {message}");
+        self.xrun_log.note("the audio engine stopped by itself");
+        let states = self.capture_states();
+        self.emit(Event::Lost { message, states });
+        self.stop();
+        true
+    }
+
+    /// Plugins whose JACK client was closed while the server went on count
+    /// as crashed.
+    fn crash_killed(&mut self) {
+        while let Some(k) = self
+            .killed
+            .iter()
+            .position(|(_, at)| at.elapsed() >= KILLED_DELAY)
+        {
+            let (slot, _) = self.killed.remove(k);
+            if let Some(i) = self.loaded_index_of(slot) {
+                self.crash(i as u32, "its JACK client was closed".into());
+            }
+        }
+    }
+
     /// Handles every queued Carla callback now. Called after each change to
     /// Carla, so callbacks refer to the plugin ids as they are.
     fn drain(&mut self) {
-        while let Ok(raw) = self.raw_rx.try_recv() {
+        loop {
+            let next = self.queued.pop_front();
+            let Some(raw) = next.or_else(|| self.raw_rx.try_recv().ok()) else {
+                break;
+            };
             self.on_callback(raw);
         }
+    }
+
+    fn discard_callbacks(&mut self) {
+        self.queued.clear();
+        while self.raw_rx.try_recv().is_ok() {}
     }
 
     fn mark(&self, action: u32) {
@@ -994,7 +1162,7 @@ impl Engine {
         let p = &load.plugin;
         let headless = load.headless && p.arch == BinaryArch::Native;
         if !headless {
-            self.hidden.remove(&load.slot);
+            self.retire_display(load.slot);
         } else if let std::collections::hash_map::Entry::Vacant(v) = self.hidden.entry(load.slot) {
             if let Err(e) = HiddenDisplay::start(&carla::library_folder()).map(|d| v.insert(d)) {
                 self.emit(Event::Error(format!(
@@ -1063,9 +1231,19 @@ impl Engine {
             );
         }
         if result.is_err() {
-            self.hidden.remove(&load.slot);
+            self.retire_display(load.slot);
         }
         result
+    }
+
+    /// Stops a plugin's hidden display, a little later: Carla only ends a
+    /// plugin it removed or replaced while it idles. With its display gone
+    /// before that, the plugin's process crashes, and Carla reports the crash
+    /// for the plugin that has its id by then.
+    fn retire_display(&mut self, slot: SlotId) {
+        if let Some(d) = self.hidden.remove(&slot) {
+            self.retired.push((d, Instant::now()));
+        }
     }
 
     /// `runtime_info` with the hidden display of the plugin in `slot`.
@@ -1176,7 +1354,7 @@ impl Engine {
             _ => false,
         }) {
             self.host.remove_plugin(i as u32);
-            self.slots.remove(i);
+            self.slot_removed(i);
             self.drain();
             self.dirty = true;
         }
@@ -1212,9 +1390,13 @@ impl Engine {
         self.dirty = true;
     }
 
-    fn add_plugin(&mut self, load: PluginLoad) {
+    fn add_plugin(&mut self, mut load: PluginLoad) {
         if self.index_of(load.slot).is_some() {
             return;
+        }
+        // Put back by an undo: as it was when it was removed.
+        if let Some((_, state)) = self.last_removed.take_if(|(s, _)| *s == load.slot) {
+            load.state = Some(state);
         }
         let id = self.host.plugin_count();
         if id as usize != self.slots.len() {
@@ -1302,8 +1484,8 @@ impl Engine {
             state = self.save_state_of(i);
             self.host.show_ui(i as u32, false);
             if self.host.remove_plugin(i as u32) {
-                self.slots.remove(i);
-                self.hidden.remove(&slot);
+                self.slot_removed(i);
+                self.retire_display(slot);
                 self.drain();
                 self.dirty = true;
             } else {
@@ -1311,7 +1493,17 @@ impl Engine {
                 return;
             }
         }
+        self.last_removed = state.clone().map(|s| (slot, s));
         self.emit(Event::PluginRemoved { slot, state });
+    }
+
+    /// Forgets slot `i`, whose plugin Carla just removed. Callbacks from
+    /// before that are still queued and count the plugins as they were, so
+    /// the ones about this plugin go and the later ones move down.
+    fn slot_removed(&mut self, i: usize) {
+        self.slots.remove(i);
+        self.queued.extend(self.raw_rx.try_iter());
+        renumber(&mut self.queued, i as u32);
     }
 
     fn set_bypass(&mut self, slot: SlotId, bypassed: bool) {
@@ -1337,6 +1529,8 @@ impl Engine {
     fn clear_rig(&mut self) {
         self.pending_loads.clear();
         self.loading_rig = false;
+        self.last_removed = None;
+        self.killed.clear();
         let mut removed = Vec::new();
         while let Some(i) = self.slots.iter().rposition(|s| s.id().is_some()) {
             let id = self.slots[i].id().expect("plugin");
@@ -1344,8 +1538,8 @@ impl Engine {
                 self.host.show_ui(i as u32, false);
                 self.host.remove_plugin(i as u32);
             }
-            self.slots.remove(i);
-            self.hidden.remove(&id);
+            self.slot_removed(i);
+            self.retire_display(id);
             removed.push(id);
         }
         self.drain();
@@ -1355,13 +1549,20 @@ impl Engine {
         }
     }
 
-    fn reload_plugin(&mut self, load: PluginLoad) {
+    fn reload_plugin(&mut self, mut load: PluginLoad) {
         let Some(i) = self.index_of(load.slot) else {
-            if self.require_running() {
+            // One that still waits to load does so soon.
+            let waiting = self.pending_loads.iter().any(|l| l.slot == load.slot);
+            if !waiting && self.require_running() {
                 self.add_plugin(load);
             }
             return;
         };
+        // The state last read from it is newer than the UI's.
+        if let Some(state) = self.slots[i].load.as_ref().and_then(|l| l.state.clone()) {
+            load.state = Some(state);
+        }
+        self.killed.retain(|(s, _)| *s != load.slot);
         let id = i as u32;
         self.host.replace_plugin(id);
         match self.add_raw(&load) {
@@ -1455,7 +1656,15 @@ impl Engine {
         // Whether the callback is about the graph the rig is wired in.
         let routing = self.view == self.routing_view();
         match cb.action {
+            sys::ENGINE_CALLBACK_PLUGIN_UNAVAILABLE if cb.text == KILLED_BY_JACK => {
+                if let Some(slot) = slot {
+                    self.killed.push((slot, Instant::now()));
+                }
+            }
             sys::ENGINE_CALLBACK_PLUGIN_UNAVAILABLE => self.crash(cb.plugin_id, cb.text),
+            sys::ENGINE_CALLBACK_ERROR if cb.text.starts_with(JACK_STOPPED) => {
+                self.lost = Some("The JACK server stopped".into());
+            }
             sys::ENGINE_CALLBACK_ERROR => {
                 let t = cb.text.to_lowercase();
                 let is_crash = t.contains("crash")
@@ -1488,6 +1697,7 @@ impl Engine {
             sys::ENGINE_CALLBACK_PARAMETER_VALUE_CHANGED => {
                 if let Some(slot) = slot {
                     if cb.value1 >= 0 {
+                        self.watch_param(slot, cb.value1 as u32);
                         self.emit(Event::ParameterChanged {
                             slot,
                             index: cb.value1 as u32,
@@ -1558,12 +1768,7 @@ impl Engine {
                 self.graph_mut().connections.remove(&cb.plugin_id);
             }
             sys::ENGINE_CALLBACK_ENGINE_STOPPED | sys::ENGINE_CALLBACK_QUIT if self.running => {
-                self.running = false;
-                self.jack = None;
-                self.slots.clear();
-                self.internal.clear();
-                self.external.clear();
-                self.emit(Event::Stopped);
+                self.lost = Some("The audio driver stopped".into());
             }
             _ => {}
         }
@@ -1929,6 +2134,27 @@ impl Engine {
             || (self.is_own_group(og) && self.device_client(&self.config.output_client) == Some(ig))
     }
 
+    /// Opens the meter client again with more inputs when the input device
+    /// has more than it was opened for (another device was picked, or it was
+    /// plugged in later).
+    fn fit_meters(&mut self) {
+        let Some(j) = &self.jack else { return };
+        let inputs = j.hardware_inputs(&self.config.input_client).len();
+        if !self.multi || inputs.min(MAX_METERED) <= j.meter_count() {
+            return;
+        }
+        // Closed first, so the new one gets its name.
+        self.jack = None;
+        match JackSide::open(&self.config.input_client) {
+            Ok(j) => self.jack = Some(j),
+            Err(e) => {
+                log::warn!("no input meters: {e}");
+                // Carla meters the inputs instead.
+                self.sync_buses();
+            }
+        }
+    }
+
     /// Changes only the connections that differ from the layout. New
     /// connections are made before old ones are removed, so a move never
     /// leaves a gap in the signal.
@@ -1966,6 +2192,7 @@ impl Engine {
             // Our own connection changes do not need another pass.
             self.dirty = dirty;
         }
+        self.fit_meters();
         self.rewire_jack();
         self.emit_hardware();
     }
@@ -2240,6 +2467,45 @@ mod tests {
             Engine::pair(&[1, 2], &[10]),
             vec![(1, 10), (2, 10)],
             "a stereo source sums into a mono input"
+        );
+    }
+
+    #[test]
+    fn callbacks_follow_their_plugin_when_another_is_removed() {
+        let cb = |action, plugin_id| RawCallback {
+            action,
+            plugin_id,
+            value1: 0,
+            value2: 0,
+            valuef: 0.0,
+            text: String::new(),
+        };
+        let gone = sys::ENGINE_CALLBACK_PLUGIN_UNAVAILABLE;
+        let removed = sys::ENGINE_CALLBACK_PLUGIN_REMOVED;
+        let group = sys::ENGINE_CALLBACK_PATCHBAY_CLIENT_REMOVED;
+        let mut q: VecDeque<RawCallback> = [
+            cb(gone, 1),
+            cb(gone, 2),
+            cb(gone, 3),
+            cb(group, 3),
+            cb(sys::ENGINE_CALLBACK_ERROR, 0),
+            cb(removed, 2),
+            // From after the removal, so already right.
+            cb(gone, 3),
+        ]
+        .into();
+        renumber(&mut q, 2);
+        let got: Vec<_> = q.iter().map(|c| (c.action, c.plugin_id)).collect();
+        assert_eq!(
+            got,
+            [
+                (gone, 1),
+                (gone, 2),
+                (group, 3),
+                (sys::ENGINE_CALLBACK_ERROR, 0),
+                (removed, 2),
+                (gone, 3)
+            ]
         );
     }
 }

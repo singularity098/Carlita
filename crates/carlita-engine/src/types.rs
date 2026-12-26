@@ -216,6 +216,34 @@ pub struct ParameterInfo {
     pub is_output: bool,
 }
 
+impl ParameterInfo {
+    /// The value as the plugin writes it, with its unit. Many plugins have
+    /// no text for their values, so then the number.
+    pub fn display_text(&self) -> String {
+        let text = match self.text.trim() {
+            "" if self.is_boolean => {
+                let on = self.value > (self.min + self.max) / 2.0;
+                return if on { "On" } else { "Off" }.into();
+            }
+            "" => {
+                let decimals = match self.max - self.min {
+                    _ if self.is_integer => 0,
+                    range if range >= 100.0 => 1,
+                    range if range > 1.0 => 2,
+                    _ => 3,
+                };
+                format!("{:.decimals$}", self.value)
+            }
+            text => text.to_string(),
+        };
+        if self.unit.is_empty() || text.ends_with(&self.unit) {
+            text
+        } else {
+            format!("{text} {}", self.unit)
+        }
+    }
+}
+
 /// An audio driver and its devices.
 #[derive(Debug, Clone)]
 pub struct DriverInfo {
@@ -286,6 +314,12 @@ pub enum Event {
     },
     StartFailed(String),
     Stopped,
+    /// The audio stopped by itself (the JACK server went away): the state
+    /// every plugin had. `Stopped` follows.
+    Lost {
+        message: String,
+        states: Vec<(SlotId, Option<String>)>,
+    },
     Drivers(Vec<DriverInfo>),
     Clients(Vec<ClientInfo>),
     /// The hardware inputs and MIDI devices tracks can pick from, sent when
@@ -339,6 +373,13 @@ pub enum Event {
         index: u32,
         value: f32,
     },
+    /// How a parameter that changed reads now (of the plugin whose
+    /// parameters were queried last).
+    ParameterText {
+        slot: SlotId,
+        index: u32,
+        text: String,
+    },
     /// Every plugin finished loading (after `LoadRig`).
     RigLoaded,
     Meters(Meters),
@@ -350,4 +391,57 @@ pub enum Event {
 /// can find the window.
 pub fn editor_window_title(slot: SlotId) -> String {
     format!("carlita-editor-{}", slot.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parameters_always_have_a_text() {
+        let p = ParameterInfo {
+            index: 0,
+            name: "Gain".into(),
+            unit: String::new(),
+            min: 0.0,
+            max: 4.0,
+            default: 1.0,
+            value: 0.25,
+            text: String::new(),
+            is_boolean: false,
+            is_integer: false,
+            is_output: false,
+        };
+        let text = |p: ParameterInfo| p.display_text();
+        assert_eq!(text(p.clone()), "0.25");
+        let hz = ParameterInfo {
+            unit: "Hz".into(),
+            max: 20000.0,
+            value: 440.0,
+            ..p.clone()
+        };
+        assert_eq!(text(hz.clone()), "440.0 Hz");
+        assert_eq!(
+            text(ParameterInfo {
+                text: "A4 Hz".into(),
+                ..hz.clone()
+            }),
+            "A4 Hz",
+            "no second unit"
+        );
+        assert_eq!(
+            text(ParameterInfo {
+                text: "440".into(),
+                ..hz
+            }),
+            "440 Hz"
+        );
+        let switch = ParameterInfo {
+            is_boolean: true,
+            max: 1.0,
+            value: 1.0,
+            ..p
+        };
+        assert_eq!(text(switch), "On");
+    }
 }

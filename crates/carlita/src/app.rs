@@ -1,7 +1,7 @@
 //! Application state and the glue between the UI, the engine, the editor
 //! host and the system workers.
 
-use crate::midi_in::MidiListener;
+use crate::midi_in::{self, MidiListener};
 use crate::scan::{self, ScanMode, ScanMsg};
 use crate::system::{SysCmd, SysEvent, SystemWorker};
 use crate::update;
@@ -62,6 +62,10 @@ const ISOLATE_SHARED: &str = "Carlita's process";
 /// (see `App::restore_window`): long enough for the window manager to have
 /// taken it on.
 const WINDOW_RESTORE_DELAY: Duration = Duration::from_millis(250);
+/// How long a setting that is being dragged has to rest before it is saved.
+const SETTINGS_SETTLE: Duration = Duration::from_millis(700);
+/// How often to look for MIDI devices that were plugged in or out.
+const MIDI_CHECK: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct StartOptions {
@@ -76,6 +80,8 @@ enum SlotStatus {
     Ready,
     Failed(String),
     Crashed(String),
+    /// The audio engine is not running.
+    Stopped,
 }
 
 #[derive(Default)]
@@ -116,6 +122,11 @@ struct Undo {
     /// The plugin that took `slot`'s place, when it was replaced rather
     /// than removed: Undo swaps them back.
     replaced_by: Option<SlotId>,
+    /// The lanes of the parallel block that went with `slot`, its last
+    /// plugin.
+    lanes: Option<usize>,
+    /// What was learned for `slot`.
+    mappings: Vec<MidiMapping>,
 }
 
 pub struct App {
@@ -156,6 +167,8 @@ pub struct App {
     first_start: bool,
     skip_default_preset: bool,
     reload_chain_on_start: bool,
+    /// The rig from before Carlita was restarted, until the engine runs.
+    restored: Option<Preset>,
     tried_fallback: bool,
     editor_host: Option<EditorHost>,
     /// Shows editors that run on a hidden display (X11 only).
@@ -173,6 +186,10 @@ pub struct App {
     edge_state: Option<(u32, Vec<Area>)>,
     system: SystemWorker,
     midi: MidiListener,
+    /// The MIDI ports there were when `midi` started listening, and when
+    /// that was last checked.
+    midi_ports: String,
+    last_midi_check: Instant,
     learning: Option<(SlotId, MidiAction)>,
     scan: Option<(ScanMode, Receiver<ScanMsg>)>,
     /// The quick scan at startup is still to come, since when (see
@@ -253,6 +270,9 @@ pub struct App {
     /// Set by System → Restart Carlita: `main` starts Carlita again once
     /// this one has shut down.
     restart_requested: bool,
+    /// Settings that change many times in a row are written once they have
+    /// settled: since when they are not (see `save_settings_soon`).
+    unsaved_since: Option<Instant>,
 }
 
 /// Runs `f` on the app, deferring it if the app is already borrowed
@@ -334,6 +354,10 @@ impl App {
             PluginCatalog::default()
         });
         let presets = PresetStore::new(paths.presets_dir());
+        let restored = Preset::take_file(&paths.restart_file()).unwrap_or_else(|e| {
+            log::warn!("the rig from before the restart is lost: {e:#}");
+            None
+        });
 
         let editor_host = if std::env::var_os("DISPLAY").is_some() {
             Some(EditorHost::spawn())
@@ -378,6 +402,7 @@ impl App {
             first_start: true,
             skip_default_preset: opts.skip_default_preset,
             reload_chain_on_start: false,
+            restored,
             tried_fallback: false,
             embed_available: editor_host.is_some(),
             editor_area: None,
@@ -388,6 +413,8 @@ impl App {
             editor_host,
             system: SystemWorker::spawn(),
             midi,
+            midi_ports: midi_in::ports_now(),
+            last_midi_check: Instant::now(),
             learning: None,
             scan: None,
             startup_scan: None,
@@ -427,6 +454,7 @@ impl App {
             last_window_check: Instant::now(),
             window_restore_at: None,
             restart_requested: false,
+            unsaved_since: None,
         }));
 
         Self::wire(ui, &app);
@@ -597,12 +625,13 @@ impl App {
         self.refresh_presets();
         // The chain starts empty, so no preset is current until one loads.
         // Without a default preset to load, the main area lists the presets.
-        let default_loads = !self.skip_default_preset
-            && self
-                .settings
-                .default_preset
-                .as_deref()
-                .is_some_and(|name| self.presets.exists(name));
+        let default_loads = self.restored.is_some()
+            || !self.skip_default_preset
+                && self
+                    .settings
+                    .default_preset
+                    .as_deref()
+                    .is_some_and(|name| self.presets.exists(name));
         if !default_loads {
             self.settings.current_preset = None;
             o.set_current_preset(ss(""));
@@ -899,6 +928,8 @@ impl App {
                     index: index as u32,
                     value,
                 });
+                // Its text follows from the engine.
+                a.update_param(index as u32, |p| p.value = value);
             }
         });
 
@@ -998,7 +1029,12 @@ impl App {
             } else {
                 v.to_string()
             };
-            a.reconnect();
+            // As one JACK client, Carla gets its inputs when it starts.
+            if a.settings.audio.single_client && is_jack(&a.settings.audio.driver) {
+                a.restart_engine();
+            } else {
+                a.reconnect();
+            }
         });
         on!(o, on_set_output, |a, v: SharedString| {
             a.settings.audio.output_client = if v == "system" {
@@ -1182,16 +1218,21 @@ impl App {
         });
 
         // ---- options: wifi / bluetooth
-        on!(o, on_set_wifi, |a, v: bool| a
-            .system
-            .send(SysCmd::SetWifi(v)));
+        on!(o, on_set_wifi, |a, v: bool| {
+            // Shown at once; what came of it follows.
+            a.ui().global::<Options>().set_wifi_enabled(v);
+            a.system.send(SysCmd::SetWifi(v));
+        });
         on!(o, on_scan_wifi, |a| a.system.send(SysCmd::ScanWifi));
         on!(o, on_connect_wifi, |a, ssid: SharedString| a
             .connect_wifi(ssid.to_string()));
         on!(o, on_disconnect_wifi, |a| a
             .system
             .send(SysCmd::DisconnectWifi));
-        on!(o, on_set_bt, |a, v: bool| a.system.send(SysCmd::SetBt(v)));
+        on!(o, on_set_bt, |a, v: bool| {
+            a.ui().global::<Options>().set_bt_enabled(v);
+            a.system.send(SysCmd::SetBt(v));
+        });
         on!(o, on_scan_bt, |a, v: bool| a.system.send(SysCmd::ScanBt(v)));
         on!(o, on_connect_bt, |a, p: SharedString| a
             .system
@@ -1250,7 +1291,7 @@ impl App {
             a.settings.display.brightness = Some(v.round() as u32);
             a.system.send(SysCmd::SetBrightness(v.round() as u32));
             a.ui().global::<Options>().set_brightness(v);
-            a.save_settings();
+            a.save_settings_soon();
         });
 
         // ---- options: system
@@ -1331,6 +1372,13 @@ impl App {
             }
         }
         self.show_midi_signals();
+        self.follow_midi_ports();
+        if self
+            .unsaved_since
+            .is_some_and(|t| t.elapsed() > SETTINGS_SETTLE)
+        {
+            self.save_settings();
+        }
         if self.startup_scan_due() {
             self.start_scan(ScanMode::Startup);
         }
@@ -1559,21 +1607,62 @@ impl App {
     }
 
     /// Pulls every plugin's current state into the chain (blocking, bounded).
-    fn capture_states(&mut self) {
+    /// Returns whether the engine answered.
+    fn capture_states(&mut self) -> bool {
         if !self.engine_running || self.rig.is_empty() {
-            return;
+            return true;
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
         self.engine.send(Command::CaptureStates { reply: tx });
         match rx.recv_timeout(Duration::from_secs(8)) {
             Ok(states) => {
-                for (id, state) in states {
-                    if let (Some(slot), Some(state)) = (self.rig.get_mut(id), state) {
-                        slot.state = Some(state);
-                    }
-                }
+                self.keep_states(states);
+                true
             }
-            Err(_) => log::warn!("timed out capturing plugin states"),
+            Err(_) => {
+                log::warn!("timed out capturing plugin states");
+                false
+            }
+        }
+    }
+
+    fn keep_states(&mut self, states: Vec<(SlotId, Option<String>)>) {
+        for (id, state) in states {
+            if let (Some(slot), Some(state)) = (self.rig.get_mut(id), state) {
+                slot.state = Some(state);
+            }
+        }
+    }
+
+    /// Shows that no plugin runs, because the audio engine does not.
+    fn chain_stopped(&mut self) {
+        for r in self.runtime.values_mut() {
+            r.status = SlotStatus::Stopped;
+        }
+        self.refresh_slots();
+        // Nor do the last load, latency and levels stand any longer.
+        self.bars.set([0.0; 6]);
+        let ui = self.ui();
+        ui.set_dsp_load(ss("–"));
+        ui.set_latency(ss("–"));
+        let o = ui.global::<Options>();
+        o.set_dsp_load(ss("–"));
+        o.set_latency(ss("–"));
+        self.meter_texts.0 = Default::default();
+    }
+
+    /// Changes a row of the parameters page.
+    fn update_param(&self, index: u32, change: impl Fn(&mut ParamItem)) {
+        let params = self.ui().get_params();
+        for i in 0..params.row_count() {
+            let Some(p) = params.row_data(i).filter(|p| p.index == index as i32) else {
+                continue;
+            };
+            let mut new = p.clone();
+            change(&mut new);
+            if new != p {
+                params.set_row_data(i, new);
+            }
         }
     }
 
@@ -1595,14 +1684,23 @@ impl App {
                 )));
                 if self.first_start {
                     self.first_start = false;
+                    let picked = std::mem::take(&mut self.reload_chain_on_start);
                     let default = self
                         .settings
                         .default_preset
                         .clone()
                         .filter(|_| !self.skip_default_preset);
-                    match default {
-                        Some(name) if self.presets.exists(&name) => self.load_preset(&name),
-                        _ => self.engine.send(Command::SetLayout(self.rig.layout())),
+                    if let Some(rig) = self.restored.take() {
+                        self.show_preset(rig);
+                    } else if picked && !self.rig.is_empty() {
+                        // A preset was picked before the engine ran.
+                        self.load_rig();
+                    } else {
+                        // Also when the preset turns out to be unreadable.
+                        self.engine.send(Command::SetLayout(self.rig.layout()));
+                        if let Some(name) = default.filter(|n| self.presets.exists(n)) {
+                            self.load_preset(&name);
+                        }
                     }
                 } else if self.reload_chain_on_start {
                     self.reload_chain_on_start = false;
@@ -1638,12 +1736,33 @@ impl App {
                     cfg.driver = "ALSA".into();
                     self.engine.send(Command::Start(cfg));
                 } else {
+                    // Its device list is still the last driver's.
+                    self.engine.send(Command::QueryDrivers);
+                    self.chain_stopped();
                     self.toast(format!("Audio engine failed to start: {err}"), true);
                     self.set_editor_message(
                         "Audio engine is not running",
                         &format!("{err}\n\nOpen options → Audio to pick another driver."),
                     );
                 }
+            }
+            Event::Lost { message, states } => {
+                // `Stopped` follows. The next start loads the rig again.
+                self.keep_states(states);
+                self.hide_editor();
+                self.reload_chain_on_start = true;
+                self.chain_stopped();
+                self.ui()
+                    .global::<Options>()
+                    .set_engine_status(ss(format!("Audio engine stopped: {message}")));
+                self.toast(format!("The audio stopped: {message}"), true);
+                self.set_editor_message(
+                    "Audio engine is not running",
+                    &format!(
+                        "{message}. Your plugins and their settings are kept.\n\n\
+                         Open options → Audio to start the engine again."
+                    ),
+                );
             }
             Event::Stopped => {
                 self.engine_running = false;
@@ -1693,6 +1812,11 @@ impl App {
                 self.refresh_audio_options();
                 self.update_probe();
             }
+            // About a plugin that was removed in the meantime.
+            Event::PluginLoaded { slot, .. }
+            | Event::PluginFailed { slot, .. }
+            | Event::PluginCrashed { slot, .. }
+                if self.rig.get(slot).is_none() => {}
             Event::PluginLoaded { slot, info } => {
                 let has_ui = info.has_custom_ui;
                 let r = self.runtime.entry(slot).or_default();
@@ -1758,17 +1882,13 @@ impl App {
                         .into_iter()
                         .filter(|p| !p.is_output)
                         .map(|p| ParamItem {
+                            text: ss(p.display_text()),
                             index: p.index as i32,
                             name: ss(&p.name),
                             value: p.value,
                             minimum: p.min,
                             maximum: p.max,
                             default: p.default,
-                            text: ss(if p.unit.is_empty() || p.text.ends_with(&p.unit) {
-                                p.text.clone()
-                            } else {
-                                format!("{} {}", p.text, p.unit)
-                            }),
                             is_bool: p.is_boolean,
                             is_int: p.is_integer,
                         })
@@ -1778,16 +1898,12 @@ impl App {
             }
             Event::ParameterChanged { slot, index, value } => {
                 if self.selected == Some(slot) {
-                    let ui = self.ui();
-                    let params = ui.get_params();
-                    for i in 0..params.row_count() {
-                        if let Some(mut p) = params.row_data(i) {
-                            if p.index == index as i32 && (p.value - value).abs() > f32::EPSILON {
-                                p.value = value;
-                                params.set_row_data(i, p);
-                            }
-                        }
-                    }
+                    self.update_param(index, |p| p.value = value);
+                }
+            }
+            Event::ParameterText { slot, index, text } => {
+                if self.selected == Some(slot) {
+                    self.update_param(index, |p| p.text = ss(&text));
                 }
             }
             Event::RigLoaded => {
@@ -1920,6 +2036,7 @@ impl App {
             Some(SlotStatus::Ready) => ("", String::new()),
             Some(SlotStatus::Failed(e)) => ("failed", e.clone()),
             Some(SlotStatus::Crashed(e)) => ("crashed", e.clone()),
+            Some(SlotStatus::Stopped) => ("stopped", String::new()),
             _ => ("loading", String::new()),
         };
         SlotItem {
@@ -2299,11 +2416,12 @@ impl App {
         if self.selected == Some(id) {
             self.select(None);
         }
+        let lanes = self.rig.lanes_lost_with(id);
         let Some((location, slot)) = self.rig.take(id) else {
             return;
         };
         self.runtime.remove(&id);
-        self.mappings.retain(|m| m.slot != id);
+        let mappings = self.take_mappings(id);
         self.engine.send(Command::RemovePlugin { slot: id });
         self.ui()
             .set_undo_text(ss(format!("Removed {}", slot.name)));
@@ -2312,6 +2430,8 @@ impl App {
             location,
             at: Instant::now(),
             replaced_by: None,
+            lanes,
+            mappings,
         });
         self.rig_changed();
         self.refresh_midi_options();
@@ -2324,7 +2444,7 @@ impl App {
         let id = new.id;
         let new_name = new.name.clone();
         let load = load_of(&new, &self.catalog);
-        let Some(old_slot) = self.swap_slot(old, new) else {
+        let Some((old_slot, mappings)) = self.swap_slot(old, new) else {
             return;
         };
         let Some(location) = self.rig.locate(id) else {
@@ -2338,6 +2458,8 @@ impl App {
             location,
             at: Instant::now(),
             replaced_by: Some(id),
+            lanes: None,
+            mappings,
         });
         self.rig_changed();
         self.refresh_midi_options();
@@ -2346,19 +2468,26 @@ impl App {
     }
 
     /// Puts `new` in `old`'s place in the rig and unloads `old` (the caller
-    /// loads `new`). Returns `old`'s slot.
-    fn swap_slot(&mut self, old: SlotId, new: ChainSlot) -> Option<ChainSlot> {
+    /// loads `new`). Returns `old`'s slot, and what was learned for it.
+    fn swap_slot(&mut self, old: SlotId, new: ChainSlot) -> Option<(ChainSlot, Vec<MidiMapping>)> {
         self.rig.get(old)?;
         if self.selected == Some(old) {
             self.select(None);
         }
         self.runtime.remove(&old);
-        self.mappings.retain(|m| m.slot != old);
+        let mappings = self.take_mappings(old);
         self.runtime.insert(new.id, SlotRuntime::default());
         let place = self.rig.get_mut(old)?;
         let old_slot = std::mem::replace(place, new);
         self.engine.send(Command::RemovePlugin { slot: old });
-        Some(old_slot)
+        Some((old_slot, mappings))
+    }
+
+    /// Takes out what was learned for a plugin.
+    fn take_mappings(&mut self, id: SlotId) -> Vec<MidiMapping> {
+        let (gone, kept) = self.mappings.iter().partition(|m| m.slot == id);
+        self.mappings = kept;
+        gone
     }
 
     fn undo_remove(&mut self) {
@@ -2368,6 +2497,7 @@ impl App {
         if let Some(new) = u.replaced_by.filter(|&n| self.rig.get(n).is_some()) {
             let id = u.slot.id;
             self.swap_slot(new, u.slot);
+            self.mappings.extend(u.mappings);
             self.engine.send(Command::AddPlugin { load });
             self.rig_changed();
             self.refresh_midi_options();
@@ -2375,10 +2505,12 @@ impl App {
             return;
         }
         self.runtime.insert(u.slot.id, SlotRuntime::default());
-        let loc = self.rig.insert(u.location, u.slot);
+        let loc = self.rig.put_back(u.location, u.lanes, u.slot);
+        self.mappings.extend(u.mappings);
         self.view_track = loc.track;
         self.engine.send(Command::AddPlugin { load });
         self.rig_changed();
+        self.refresh_midi_options();
     }
 
     /// Row the dragged row's centre (at `y` in the list) is over.
@@ -2626,6 +2758,10 @@ impl App {
                 ui.set_editor_title(ss(&name));
                 ui.set_editor_mode(ss("waiting"));
             }
+            (Some(SlotStatus::Stopped), _) => self.set_editor_message(
+                "Audio engine is not running",
+                "Open options → Audio to start it again.",
+            ),
             _ => self.set_editor_message(
                 &name,
                 "This plugin is not running. Tap it in the chain to reload it.",
@@ -2901,6 +3037,8 @@ impl App {
                     // Allow re-selecting the same plugin to reopen it.
                     self.selected = None;
                     self.refresh_slots();
+                    self.refresh_midi_options();
+                    self.update_editor_ui();
                 }
             }
             HostEvent::Snapshot {
@@ -3007,6 +3145,8 @@ impl App {
                 );
                 self.selected = None;
                 self.refresh_slots();
+                self.refresh_midi_options();
+                self.update_editor_ui();
             }
             _ => {}
         }
@@ -3117,15 +3257,31 @@ impl App {
         o.set_default_preset(ss(self.settings.default_preset.clone().unwrap_or_default()));
     }
 
+    /// The rig as it is, as a preset called `name`.
+    fn as_preset(&self, name: &str) -> Preset {
+        Preset::new(name, self.rig.clone(), self.mappings.clone())
+            .with_selection(self.selected, self.track_selection.values().copied())
+    }
+
     fn save_preset(&mut self, name: &str) {
-        self.capture_states();
-        let preset = Preset::new(name.trim(), self.rig.clone(), self.mappings.clone())
-            .with_selection(self.selected, self.track_selection.values().copied());
+        let fresh = self.capture_states();
+        let preset = self.as_preset(name.trim());
         match self.presets.save(&preset) {
             Ok(()) => {
                 self.settings.current_preset = Some(preset.name.clone());
                 self.save_settings();
-                self.toast(format!("Saved \"{}\"", preset.name), false);
+                if fresh {
+                    self.toast(format!("Saved \"{}\"", preset.name), false);
+                } else {
+                    self.toast(
+                        format!(
+                            "Saved \"{}\", but a plugin did not answer, so the plugins' \
+                             latest changes may be missing. Save it again.",
+                            preset.name
+                        ),
+                        true,
+                    );
+                }
             }
             Err(e) => self.toast(format!("Could not save preset: {e}"), true),
         }
@@ -3134,16 +3290,30 @@ impl App {
     }
 
     fn load_preset(&mut self, name: &str) {
-        let preset = match self.presets.load(name) {
-            Ok(p) => p,
-            Err(e) => {
-                self.toast(format!("Could not load preset: {e:#}"), true);
-                return;
+        match self.presets.load(name) {
+            Ok(p) => {
+                // Picked instead of what the first start would load.
+                self.skip_default_preset = true;
+                self.restored = None;
+                let toast = format!("Loaded \"{}\"", p.name);
+                self.show_preset(p);
+                // Shown once it has all loaded (see `pending_toast_due`).
+                self.pending_toast = Some((toast, Instant::now()));
             }
-        };
+            Err(e) => self.toast(format!("Could not load preset: {e:#}"), true),
+        }
+    }
+
+    /// Replaces the rig by the preset's. One without a name is a rig that
+    /// was never saved as a preset.
+    fn show_preset(&mut self, preset: Preset) {
         self.hide_editor();
         self.selected = None;
         self.undo = None;
+        // They were about plugins that are gone now.
+        self.learning = None;
+        self.add_target = None;
+        self.replace_target = None;
         self.ui().set_undo_text(ss(""));
         self.rig = preset.rig;
         self.view_track = self.rig.ensure_track();
@@ -3159,7 +3329,7 @@ impl App {
             .slots()
             .map(|s| (s.id, SlotRuntime::default()))
             .collect();
-        self.settings.current_preset = Some(preset.name.clone());
+        self.settings.current_preset = Some(preset.name.clone()).filter(|n| !n.is_empty());
         self.save_settings();
         self.ui().set_preset_picker(false);
         if self.engine_running {
@@ -3176,8 +3346,6 @@ impl App {
         self.refresh_presets();
         self.refresh_midi_options();
         self.update_editor_ui();
-        // Shown once it has all loaded (see `pending_toast_due`).
-        self.pending_toast = Some((format!("Loaded \"{}\"", preset.name), Instant::now()));
     }
 
     // =========================================================== text input
@@ -3310,11 +3478,30 @@ impl App {
             Confirm::Reboot => self.system.send(SysCmd::Reboot),
             Confirm::Shutdown => self.system.send(SysCmd::PowerOff),
             Confirm::Restart => {
+                if let Err(e) = self.keep_rig_for_restart() {
+                    self.toast(
+                        format!("Not restarted, the chain could not be kept: {e:#}"),
+                        true,
+                    );
+                    return;
+                }
                 self.restart_requested = true;
                 self.quit();
             }
             Confirm::Quit => self.quit(),
         }
+    }
+
+    /// Writes the rig down, so Carlita comes back with it after a restart,
+    /// also when it is not (or no longer) a preset.
+    fn keep_rig_for_restart(&mut self) -> anyhow::Result<()> {
+        // The preset this start should have loaded is still to come.
+        if self.first_start && self.rig.is_empty() {
+            return Ok(());
+        }
+        self.capture_states();
+        self.as_preset(self.settings.current_preset.as_deref().unwrap_or_default())
+            .write_file(&self.paths.restart_file())
     }
 
     // ============================================================== browser
@@ -3474,11 +3661,13 @@ impl App {
         let o = ui.global::<Options>();
         let mut ports = vec!["All inputs".to_string()];
         ports.extend(MidiListener::ports());
-        o.set_midi_ports(strings(ports));
-        o.set_midi_port(ss(if self.settings.midi.learn_input.is_empty() {
+        o.set_midi_ports(strings(&ports));
+        // ALSA may have given the device another number since it was picked.
+        let picked = &self.settings.midi.learn_input;
+        o.set_midi_port(ss(if picked.is_empty() {
             "All inputs"
         } else {
-            &self.settings.midi.learn_input
+            midi_in::find_port(&ports, picked).map_or(picked, |i| &ports[i])
         }));
         o.set_learning(self.learning.is_some());
         o.set_learn_target(ss(self
@@ -3505,6 +3694,21 @@ impl App {
             })
             .collect();
         o.set_mappings(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Listens again when a MIDI device was plugged in or out, so that a
+    /// footswitch that was off or unplugged works without a restart.
+    fn follow_midi_ports(&mut self) {
+        if self.last_midi_check.elapsed() < MIDI_CHECK {
+            return;
+        }
+        self.last_midi_check = Instant::now();
+        let now = midi_in::ports_now();
+        if now != self.midi_ports {
+            self.midi_ports = now;
+            self.midi.listen(&self.settings.midi.learn_input);
+            self.refresh_midi_options();
+        }
     }
 
     fn on_midi(&mut self, msg: MidiMessage) {
@@ -3750,7 +3954,7 @@ impl App {
         self.settings.display.maximized = self.window_maximized();
         self.remember_window_size();
         if self.settings.display != before {
-            self.save_settings();
+            self.save_settings_soon();
         }
     }
 
@@ -3868,7 +4072,14 @@ impl App {
         }
     }
 
-    fn save_settings(&self) {
+    /// Saves the settings once they stop changing: writing them for every
+    /// step of a drag would hold up the screen.
+    fn save_settings_soon(&mut self) {
+        self.unsaved_since = Some(Instant::now());
+    }
+
+    fn save_settings(&mut self) {
+        self.unsaved_since = None;
         if let Err(e) = self.settings.save(&self.paths.settings_file()) {
             log::warn!("could not save settings: {e}");
         }
@@ -3965,17 +4176,7 @@ fn is_jack(driver: &str) -> bool {
 /// 3 MIDI 1"), so the port's name is matched, and the client's name too when
 /// that tells two alike devices apart.
 fn midi_port_matches(alsa: &str, devices: &[(&str, &str)]) -> Vec<usize> {
-    let mut s = alsa.trim();
-    if let Some((head, tail)) = s.rsplit_once(' ') {
-        let is_id = tail.split_once(':').is_some_and(|(a, b)| {
-            !a.is_empty()
-                && !b.is_empty()
-                && (a.to_string() + b).chars().all(|c| c.is_ascii_digit())
-        });
-        if is_id {
-            s = head.trim_end();
-        }
-    }
+    let s = midi_in::without_id(alsa);
     let (client, port) = match s.split_once(':') {
         Some((c, p)) => (c.trim(), p.trim()),
         None => ("", s),
@@ -4009,17 +4210,7 @@ fn midi_port_matches(alsa: &str, devices: &[(&str, &str)]) -> Vec<usize> {
 /// port's name repeats it ("Scarlett 18i20 USB:Scarlett 18i20 USB MIDI 1
 /// 24:0" becomes "Scarlett 18i20 USB MIDI 1").
 fn port_label(name: &str) -> String {
-    let mut s = name.trim();
-    if let Some((head, tail)) = s.rsplit_once(' ') {
-        let is_id = tail.split_once(':').is_some_and(|(a, b)| {
-            !a.is_empty()
-                && !b.is_empty()
-                && (a.to_string() + b).chars().all(|c| c.is_ascii_digit())
-        });
-        if is_id {
-            s = head.trim_end();
-        }
-    }
+    let s = midi_in::without_id(name);
     match s.split_once(':') {
         Some((client, port)) if port.trim().starts_with(client.trim()) => port.trim().to_string(),
         Some((client, port)) if port.trim().is_empty() => client.trim().to_string(),

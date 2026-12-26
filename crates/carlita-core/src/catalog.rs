@@ -48,7 +48,14 @@ pub struct CatalogFilter {
 
 impl PluginCatalog {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        Ok(crate::read_json(path)?.unwrap_or_default())
+        match crate::read_json(path) {
+            Ok(c) => Ok(c.unwrap_or_default()),
+            Err(e) => {
+                // It also holds the favorites and how plugins are run.
+                crate::keep_unreadable(path);
+                Err(e)
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -69,7 +76,8 @@ impl PluginCatalog {
                 .cmp(&b.name.to_lowercase())
                 .then(a.format.label().cmp(b.format.label()))
         });
-        plugins.dedup_by_key(|p| p.key());
+        let mut seen = std::collections::HashSet::new();
+        plugins.retain(|p| seen.insert(p.key()));
         self.plugins = plugins;
         self.scanned_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -161,20 +169,25 @@ impl PluginCatalog {
     }
 }
 
-/// How a plugin's name is compared across formats: letters and digits
-/// only, lowercase ("Archetype: Gojira" and "archetype gojira" match).
-fn same_plugin_key(p: &PluginDescriptor) -> String {
-    p.name
-        .chars()
+/// How a name is compared: letters and digits only, lowercase.
+fn plain(name: &str) -> String {
+    name.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
 
+/// How a plugin's name is compared across formats ("Archetype: Gojira" and
+/// "archetype gojira" match).
+fn same_plugin_key(p: &PluginDescriptor) -> String {
+    plain(&p.name)
+}
+
 /// Of the plugins that are the same plugin in several formats (the same
 /// name), keeps only the version whose format comes first in `priority`.
 /// A native build comes before a Windows one (yabridge) of the same format.
-/// The order of the list is kept.
+/// Plugins in the same format by different makers only share a name, so all
+/// of them stay. The order of the list is kept.
 pub fn best_formats<'a>(
     plugins: Vec<&'a PluginDescriptor>,
     priority: &[PluginFormat],
@@ -202,7 +215,7 @@ pub fn best_formats<'a>(
         .into_iter()
         .filter(|p| {
             let k = same_plugin_key(p);
-            best.get(&k) == Some(&rank(p)) && seen.insert((k, rank(p)))
+            best.get(&k) == Some(&rank(p)) && seen.insert((k, rank(p), plain(&p.maker)))
         })
         .collect()
 }
@@ -314,6 +327,29 @@ mod tests {
         let w = c.filtered(&f);
         assert_eq!(w.len(), 1);
         assert!(w[0].yabridge);
+    }
+
+    #[test]
+    fn plugins_that_only_share_a_name_all_stay() {
+        let mut c = PluginCatalog::default();
+        let mut other = plugin("Reverb", PluginFormat::Lv2, PluginCategory::Delay);
+        other.maker = "Other".into();
+        other.filename = "other".into();
+        let mut twice = plugin("Reverb", PluginFormat::Lv2, PluginCategory::Delay);
+        twice.filename = "installed twice".into();
+        c.replace_plugins(vec![
+            plugin("Reverb", PluginFormat::Lv2, PluginCategory::Delay),
+            twice,
+            other,
+            plugin("Reverb", PluginFormat::Vst3, PluginCategory::Delay),
+        ]);
+        let shown = c.filtered(&CatalogFilter {
+            format_priority: vec![PluginFormat::Lv2, PluginFormat::Vst3],
+            ..Default::default()
+        });
+        let makers: Vec<_> = shown.iter().map(|p| p.maker.as_str()).collect();
+        assert_eq!(makers, ["Acme", "Other"]);
+        assert!(shown.iter().all(|p| p.format == PluginFormat::Lv2));
     }
 
     #[test]

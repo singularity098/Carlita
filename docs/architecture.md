@@ -107,6 +107,12 @@
   wired where the plugin was, so the rest of the rig keeps sounding. The slot shows
   "Crashed – tap to reload", and reloading restores its last known state.
   Plugins that fail to load get the same placeholder.
+* **Losing the audio server.** When the JACK server goes away, the engine
+  keeps every plugin's state and closes its JACK clients at once, before
+  anything opens a new one: libjack would otherwise end the whole process.
+  The chain stays on screen ("Not running") until the engine is started
+  again on the Audio page. `tests/jack_gone.rs` does this to a server of its
+  own.
 * **Xrun log.** The engine notes each command it gets, and the UI notes
   what the user does that the engine does not see (sidebars sliding,
   options pages), in `Command::Note`. When the xrun count goes up, a line

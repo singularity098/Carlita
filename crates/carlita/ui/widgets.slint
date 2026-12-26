@@ -94,7 +94,9 @@ export component BigButton inherits Rectangle {
 
 // An on/off switch with a large hit area.
 export component Toggle inherits Rectangle {
-    in-out property <bool> checked;
+    // Only ever set by its owner, in answer to `toggled`: set in here, it
+    // would no longer follow what it is bound to.
+    in property <bool> checked;
     in property <bool> enabled: true;
     in property <string> tip;
     callback toggled(bool);
@@ -124,8 +126,7 @@ export component Toggle inherits Rectangle {
     toggle-touch := TouchArea {
         enabled: root.enabled;
         clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
+            root.toggled(!root.checked);
         }
     }
     Tip {
@@ -265,7 +266,9 @@ export component Segmented inherits HorizontalLayout {
 export component BigSlider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
-    in-out property <float> value;
+    // Only ever set by its owner, in answer to `changed`: set in here, it
+    // would no longer follow what it is bound to.
+    in property <float> value;
     // A double click or double tap puts the slider back to this value.
     in property <bool> has-default: false;
     in property <float> default-value;
@@ -273,7 +276,10 @@ export component BigSlider inherits Rectangle {
     callback changed(float);
     height: Theme.touch;
 
-    property <float> fraction: root.maximum > root.minimum ? (root.value - root.minimum) / (root.maximum - root.minimum) : 0;
+    // Where the finger has it, while it is down.
+    property <float> dragged;
+    property <float> shown: touch.pressed ? root.dragged : root.value;
+    property <float> fraction: root.maximum > root.minimum ? (root.shown - root.minimum) / (root.maximum - root.minimum) : 0;
 
     Rectangle {
         y: (parent.height - self.height) / 2;
@@ -299,8 +305,8 @@ export component BigSlider inherits Rectangle {
     }
     touch := TouchArea {
         function set-from(x: length) {
-            root.value = root.minimum + max(0, min(1, x / root.width)) * (root.maximum - root.minimum);
-            root.changed(root.value);
+            root.dragged = root.minimum + max(0, min(1, x / root.width)) * (root.maximum - root.minimum);
+            root.changed(root.dragged);
         }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down {
@@ -310,8 +316,8 @@ export component BigSlider inherits Rectangle {
         moved => { self.set-from(self.mouse-x); }
         double-clicked => {
             if root.has-default {
-                root.value = root.default-value;
-                root.changed(root.value);
+                root.dragged = root.default-value;
+                root.changed(root.dragged);
             }
         }
     }

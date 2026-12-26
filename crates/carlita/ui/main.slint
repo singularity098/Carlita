@@ -697,6 +697,7 @@ export component MainWindow inherits Window {
                         }
                         if p.is-bool: Toggle {
                             tip: p.name + ": on or off";
+                            y: (parent.height - self.height) / 2;
                             checked: p.value > (p.minimum + p.maximum) / 2;
                             toggled(v) => { root.set-param(p.index, v ? p.maximum : p.minimum); }
                         }

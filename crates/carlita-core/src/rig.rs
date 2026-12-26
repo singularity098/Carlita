@@ -436,6 +436,47 @@ impl Rig {
         Some((loc, slot))
     }
 
+    /// How many lanes go with `id` when it is taken out (see [`Self::take`]):
+    /// those of the parallel block around it, if it is the only plugin in
+    /// there. [`Self::put_back`] needs them to undo that.
+    pub fn lanes_lost_with(&self, id: SlotId) -> Option<usize> {
+        let loc = self.locate(id)?;
+        let Spot::Lane { block, .. } = loc.spot else {
+            return None;
+        };
+        match self.track(loc.track)?.blocks.get(block)? {
+            Block::Parallel(p) if p.lanes.iter().map(|l| l.slots.len()).sum::<usize>() == 1 => {
+                Some(p.lanes.len())
+            }
+            _ => None,
+        }
+    }
+
+    /// Puts a plugin back where [`Self::take`] took it from, with the
+    /// parallel block that went with it (`lanes`, see
+    /// [`Self::lanes_lost_with`]).
+    pub fn put_back(&mut self, loc: Location, lanes: Option<usize>, slot: ChainSlot) -> Location {
+        if let (Some(count), Spot::Lane { block, lane, .. }) = (lanes, loc.spot) {
+            if lane < count {
+                if let Some(t) = self.track_mut(loc.track) {
+                    let mut lanes = vec![Lane::default(); count];
+                    lanes[lane].slots.push(slot);
+                    let block = block.min(t.blocks.len());
+                    t.blocks.insert(block, Block::Parallel(Parallel { lanes }));
+                    return Location {
+                        track: loc.track,
+                        spot: Spot::Lane {
+                            block,
+                            lane,
+                            index: 0,
+                        },
+                    };
+                }
+            }
+        }
+        self.insert(loc, slot)
+    }
+
     fn take_raw(&mut self, loc: Location) -> Option<ChainSlot> {
         let t = self.track_mut(loc.track)?;
         Some(match loc.spot {
@@ -1132,6 +1173,32 @@ mod tests {
         assert_eq!(shape(&r, t), "b2 [a | ]");
         drag(&mut r, t, 3, 5);
         assert_eq!(shape(&r, t), "b2 [ | a]");
+    }
+
+    #[test]
+    fn put_back_restores_the_parallel_block() {
+        // The block goes with its last plugin, and comes back with it: not
+        // into the block that has moved up into its place.
+        let (mut r, t, ids) = rig(&["a", "b", "c", "d"]);
+        r.split(ids[1]);
+        r.add_lane(t, 1);
+        r.split(ids[2]);
+        assert_eq!(shape(&r, t), "a [b |  | ] [c | ] d");
+        let lanes = r.lanes_lost_with(ids[1]);
+        assert_eq!(lanes, Some(3));
+        let (loc, slot) = r.take(ids[1]).unwrap();
+        assert_eq!(shape(&r, t), "a [c | ] d");
+        assert_eq!(r.put_back(loc, lanes, slot), loc);
+        assert_eq!(shape(&r, t), "a [b |  | ] [c | ] d");
+
+        // Nothing goes with a plugin that has company, or stands alone.
+        drag(&mut r, t, 0, 3);
+        assert_eq!(shape(&r, t), "[b a |  | ] [c | ] d");
+        assert_eq!(r.lanes_lost_with(ids[1]), None);
+        assert_eq!(r.lanes_lost_with(ids[3]), None);
+        let (loc, slot) = r.take(ids[1]).unwrap();
+        r.put_back(loc, None, slot);
+        assert_eq!(shape(&r, t), "[b a |  | ] [c | ] d");
     }
 
     #[test]

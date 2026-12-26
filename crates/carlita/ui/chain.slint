@@ -270,6 +270,7 @@ component ChainRow inherits Rectangle {
                         text: root.item.status == "loading" ? "Loading…"
                             : root.item.status == "failed" ? "Failed to load · passing audio through"
                             : root.item.status == "crashed" ? "Crashed · tap to reload"
+                            : root.item.status == "stopped" ? "Not running"
                             : root.item.format + "  ·  PDC " + root.item.latency + (root.item.midi-learned ? "  ·  MIDI" : "");
                         font-size: Theme.font-small;
                         font-weight: Theme.regular;
@@ -874,76 +875,87 @@ export component ChainPanel inherits Rectangle {
             }
         }
 
-        // The selected track: input, mute, volume, level, delete.
-        HorizontalLayout {
-            height: Theme.touch;
-            spacing: 6px;
-            Chip {
-                y: (parent.height - self.height) / 2;
-                text: TrackIo.input-label;
-                tip: "Which hardware inputs feed this track";
-                clicked => { root.io-open = true; }
+        VerticalLayout {
+            // The selected track: input, mute, flip, delete.
+            HorizontalLayout {
+                height: Theme.touch;
+                spacing: 6px;
+                Chip {
+                    y: (parent.height - self.height) / 2;
+                    text: TrackIo.input-label;
+                    tip: "Which hardware inputs feed this track";
+                    clicked => { root.io-open = true; }
+                }
+                Chip {
+                    y: (parent.height - self.height) / 2;
+                    text: TrackIo.midi-label;
+                    tip: "Which MIDI devices play this track";
+                    clicked => { root.io-open = true; }
+                }
+                Chip {
+                    y: (parent.height - self.height) / 2;
+                    text: "Mute";
+                    tip: root.track-muted ? "Muted: tap to hear this track again" : "Silence this track";
+                    selected: root.track-muted;
+                    clicked => { root.toggle-mute(); }
+                }
+                if root.slots.length > 0: Chip {
+                    y: (parent.height - self.height) / 2;
+                    text: "Flip";
+                    tip: "Turn every plugin that's on off, and every bypassed one on";
+                    clicked => { root.flip-bypass(); }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 40px;
+                    Text {
+                        text: "✕";
+                        font-size: 18px;
+                        color: delete-touch.pressed ? Theme.danger : Theme.text-faint;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    delete-touch := TouchArea {
+                        clicked => { root.delete-track(); }
+                    }
+                    Tip {
+                        text: "Delete this track";
+                        hover: delete-touch.has-hover;
+                        pressed: delete-touch.pressed;
+                    }
+                }
             }
-            Chip {
-                y: (parent.height - self.height) / 2;
-                text: TrackIo.midi-label;
-                tip: "Which MIDI devices play this track";
-                clicked => { root.io-open = true; }
-            }
-            Chip {
-                y: (parent.height - self.height) / 2;
-                text: "Mute";
-                tip: root.track-muted ? "Muted: tap to hear this track again" : "Silence this track";
-                selected: root.track-muted;
-                clicked => { root.toggle-mute(); }
-            }
-            if root.slots.length > 0: Chip {
-                y: (parent.height - self.height) / 2;
-                text: "Flip";
-                tip: "Turn every plugin that's on off, and every bypassed one on";
-                clicked => { root.flip-bypass(); }
-            }
-            BigSlider {
-                horizontal-stretch: 1;
-                minimum: 0;
-                maximum: 2;
-                value: root.track-volume;
-                has-default: true;
-                default-value: 1;
-                tip: "Track volume.";
-                changed(v) => { root.set-volume(v); }
-            }
-            Text {
-                width: 58px;
-                text: root.track-volume-text;
-                font-size: Theme.font-small;
-                color: Theme.text-dim;
-                vertical-alignment: center;
-                horizontal-alignment: right;
-            }
-            StereoMeter {
-                width: 18px;
-                left: root.track-left;
-                right: root.track-right;
-                label: "";
-                tip: "Track level";
-            }
-            Rectangle {
-                width: 40px;
+            // Its volume, in a row of its own: beside the buttons there is no
+            // room left for a slider.
+            HorizontalLayout {
+                height: Theme.touch;
+                spacing: 6px;
+                BigSlider {
+                    horizontal-stretch: 1;
+                    minimum: 0;
+                    maximum: 2;
+                    value: root.track-volume;
+                    has-default: true;
+                    default-value: 1;
+                    tip: "Track volume.";
+                    changed(v) => { root.set-volume(v); }
+                }
                 Text {
-                    text: "✕";
-                    font-size: 18px;
-                    color: delete-touch.pressed ? Theme.danger : Theme.text-faint;
-                    horizontal-alignment: center;
+                    width: 58px;
+                    text: root.track-volume-text;
+                    font-size: Theme.font-small;
+                    color: Theme.text-dim;
                     vertical-alignment: center;
+                    horizontal-alignment: right;
                 }
-                delete-touch := TouchArea {
-                    clicked => { root.delete-track(); }
-                }
-                Tip {
-                    text: "Delete this track";
-                    hover: delete-touch.has-hover;
-                    pressed: delete-touch.pressed;
+                StereoMeter {
+                    width: 18px;
+                    left: root.track-left;
+                    right: root.track-right;
+                    label: "";
+                    tip: "Track level";
                 }
             }
         }

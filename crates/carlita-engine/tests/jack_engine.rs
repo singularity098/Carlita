@@ -379,4 +379,106 @@ fn rig_on_jack() {
             !clients(jc).iter().any(|c| c.starts_with("Carlita"))
         });
     }
+
+    // The rest needs no second way of running.
+    engine.send(Command::Start(EngineConfig {
+        driver: "JACK".into(),
+        isolate_plugins: false,
+        input_client: "nothing-there".into(),
+        output_client: DEVICE.into(),
+        ..Default::default()
+    }));
+    wait_for(&engine, "start", |e| matches!(e, Event::Started { .. }));
+    more_inputs_than_at_the_start(&engine);
+    undo_keeps_the_state(&engine);
+    removing_the_last_load_ends_loading(&engine);
+    placeholders_are_left_alone(&engine);
+}
+
+/// The input device is picked while the engine runs: every one of its inputs
+/// is metered, not as many as the last device had.
+fn more_inputs_than_at_the_start(engine: &EngineHandle) {
+    engine.send(Command::Reconnect {
+        input_client: DEVICE.into(),
+        output_client: DEVICE.into(),
+    });
+    engine.send(Command::ProbeInputs { count: 4 });
+    wait_for(engine, "levels of the new device", |e| {
+        matches!(e, Event::Meters(m) if m.hardware_inputs.len() == 4
+            && m.hardware_inputs.iter().all(|l| (l - LEVEL).abs() < 0.01))
+    });
+    engine.send(Command::ProbeInputs { count: 0 });
+}
+
+fn first_parameter(engine: &EngineHandle, slot: SlotId) -> f32 {
+    engine.send(Command::QueryParameters { slot });
+    match wait_for(engine, "parameters", |e| {
+        matches!(e, Event::Parameters { .. })
+    }) {
+        Event::Parameters { params, .. } => params[0].value,
+        _ => unreachable!(),
+    }
+}
+
+/// A plugin added again right after it was removed (an undo, before the UI
+/// has its last state) comes back as it was.
+fn undo_keeps_the_state(engine: &EngineHandle) {
+    let slot = SlotId(7);
+    engine.send(Command::AddPlugin { load: gain(7) });
+    // Its text follows a change.
+    first_parameter(engine, slot);
+    engine.send(Command::SetParameter {
+        slot,
+        index: 0,
+        value: 0.25,
+    });
+    wait_for(
+        engine,
+        "the parameter's text",
+        |e| matches!(e, Event::ParameterText { index: 0, text, .. } if text == "0.25"),
+    );
+    engine.send(Command::RemovePlugin { slot });
+    engine.send(Command::AddPlugin { load: gain(7) });
+    let value = first_parameter(engine, slot);
+    assert!((value - 0.25).abs() < 0.001, "came back at {value}");
+    // Any other plugin starts afresh.
+    engine.send(Command::RemovePlugin { slot });
+    engine.send(Command::AddPlugin { load: gain(8) });
+    let value = first_parameter(engine, SlotId(8));
+    assert!((value - 1.0).abs() < 0.001, "another plugin got {value}");
+}
+
+fn removing_the_last_load_ends_loading(engine: &EngineHandle) {
+    engine.send(Command::LoadRig {
+        loads: vec![gain(10)],
+        layout: RigLayout::default(),
+    });
+    engine.send(Command::RemovePlugin { slot: SlotId(10) });
+    wait_for(engine, "the end of loading", |e| {
+        matches!(e, Event::RigLoaded)
+    });
+}
+
+/// What stands in for a plugin that failed to load has a gain of its own,
+/// which is not the plugin's first parameter.
+fn placeholders_are_left_alone(engine: &EngineHandle) {
+    let mut broken = gain(11);
+    broken.plugin.label = "there-is-no-such-plugin".into();
+    let slot = broken.slot;
+    engine.send(Command::AddPlugin { load: broken });
+    wait_for(engine, "the failure", |e| {
+        matches!(e, Event::PluginFailed { .. })
+    });
+    engine.send(Command::SetParameter {
+        slot,
+        index: 0,
+        value: 0.0,
+    });
+    engine.send(Command::QueryParameters { slot });
+    // Handled after those.
+    engine.send(Command::AddPlugin { load: gain(12) });
+    wait_for(engine, "the next plugin", |e| {
+        assert!(!matches!(e, Event::Parameters { .. }), "{e:?}");
+        matches!(e, Event::PluginLoaded { .. })
+    });
 }

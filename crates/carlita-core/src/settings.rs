@@ -228,6 +228,7 @@ impl Settings {
                     "settings file {} is unreadable ({e}); using defaults",
                     path.display()
                 );
+                crate::keep_unreadable(path);
                 Self::default()
             }
         }
@@ -267,6 +268,17 @@ mod tests {
         )
         .unwrap();
         assert!(!s.display.fullscreen);
+    }
+
+    #[test]
+    fn unreadable_settings_are_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{ \"default_preset\": \"Gig\", ").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        Settings::default().save(&path).unwrap();
+        let kept = std::fs::read_to_string(dir.path().join("settings.json.unreadable")).unwrap();
+        assert!(kept.contains("Gig"));
     }
 
     #[test]

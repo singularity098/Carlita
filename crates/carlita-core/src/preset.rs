@@ -64,6 +64,25 @@ impl Preset {
         self
     }
 
+    /// Writes the rig to a file of its own, not one of the presets: how
+    /// Carlita keeps an unsaved rig when it is restarted.
+    pub fn write_file(&self, path: &Path) -> anyhow::Result<()> {
+        crate::write_json(path, self)
+    }
+
+    /// Reads what `write_file` wrote and deletes the file, so that it is
+    /// used once, whatever comes of it.
+    pub fn take_file(path: &Path) -> anyhow::Result<Option<Self>> {
+        let read = crate::read_json::<Self>(path);
+        if path.exists() {
+            std::fs::remove_file(path).with_context(|| format!("deleting {}", path.display()))?;
+        }
+        Ok(read?.map(|mut p| {
+            p.migrate();
+            p
+        }))
+    }
+
     /// Upgrades a version 1 preset and makes sure there is a track.
     fn migrate(&mut self) {
         if let Some(chain) = self.chain.take() {
@@ -197,6 +216,21 @@ mod tests {
 
         store.delete("ambient").unwrap();
         assert_eq!(store.list(), ["Crunch"]);
+    }
+
+    #[test]
+    fn a_rig_file_is_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache").join("restart.json");
+        assert!(Preset::take_file(&path).unwrap().is_none());
+        let p = Preset::new("", Rig::new(), vec![]);
+        p.write_file(&path).unwrap();
+        assert_eq!(Preset::take_file(&path).unwrap(), Some(p));
+        assert!(Preset::take_file(&path).unwrap().is_none());
+        // Also when it cannot be read, or every start would fail at it.
+        std::fs::write(&path, "{").unwrap();
+        assert!(Preset::take_file(&path).is_err());
+        assert!(!path.exists());
     }
 
     #[test]

@@ -64,6 +64,11 @@ impl AppPaths {
         self.cache_dir.join("plugins.json")
     }
 
+    /// The rig as it was when Carlita was restarted, for the next start.
+    pub fn restart_file(&self) -> PathBuf {
+        self.cache_dir.join("restart.json")
+    }
+
     /// Each xrun, with what happened just before it.
     pub fn xrun_log_file(&self) -> PathBuf {
         self.cache_dir.join("xruns.log")

@@ -76,7 +76,9 @@ impl Backlight {
         if self.max == 0 {
             bail!("backlight reports no range");
         }
-        let raw = self.max * percent.clamp(5, 100) / 100;
+        // Rounded up: on a backlight with few steps, the lowest percentages
+        // come to 0, which is off.
+        let raw = (self.max * percent.clamp(5, 100)).div_ceil(100);
         // Direct write works if udev grants access; otherwise ask logind.
         if std::fs::write(self.path.join("brightness"), raw.to_string()).is_ok() {
             return Ok(());
@@ -111,6 +113,16 @@ mod tests {
         assert_eq!(bl.percent().unwrap(), 50);
         bl.set_percent(80).unwrap();
         assert_eq!(bl.percent().unwrap(), 80);
+        // One with few steps never goes black.
+        std::fs::write(dev.join("max_brightness"), "15\n").unwrap();
+        let bl = Backlight::find_in(&dir).unwrap();
+        bl.set_percent(5).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dev.join("brightness")).unwrap(),
+            "1"
+        );
+        bl.set_percent(100).unwrap();
+        assert_eq!(bl.percent().unwrap(), 100);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

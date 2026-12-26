@@ -3,8 +3,17 @@
 
 use carlita_system::bluetooth::{Bluetooth, BtDevice};
 use carlita_system::power::{self, Backlight};
-use carlita_system::wifi::{Wifi, WifiNetwork};
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use carlita_system::wifi::{Attempt, Progress, Wifi, WifiNetwork};
+use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+/// How often to look at how connecting to a WiFi network goes.
+const WIFI_CHECK: Duration = Duration::from_millis(500);
+/// When to stop following it: NetworkManager gives up well before.
+const WIFI_MAX_WAIT: Duration = Duration::from_secs(120);
+/// How long a WiFi scan counts as going on. NetworkManager does not say when
+/// it is done.
+const WIFI_SCAN_TIME: Duration = Duration::from_secs(8);
 
 pub enum SysCmd {
     RefreshWifi,
@@ -62,7 +71,8 @@ impl SystemWorker {
                     wifi: None,
                     bt: None,
                     bt_scanning: false,
-                    wifi_status: String::new(),
+                    wifi_attempt: None,
+                    wifi_scan: None,
                     bt_status: String::new(),
                 }
                 .run(rx)
@@ -81,7 +91,10 @@ struct Worker {
     wifi: Option<Wifi>,
     bt: Option<Bluetooth>,
     bt_scanning: bool,
-    wifi_status: String,
+    /// The WiFi network being connected to, and since when.
+    wifi_attempt: Option<(Attempt, Instant)>,
+    /// When a WiFi scan was last asked for.
+    wifi_scan: Option<Instant>,
     bt_status: String,
 }
 
@@ -90,8 +103,67 @@ impl Worker {
         let _ = self.events.send(SysEvent::Brightness(
             Backlight::find().and_then(|b| b.percent().ok()),
         ));
-        while let Ok(cmd) = rx.recv() {
-            self.handle(cmd);
+        loop {
+            let cmd = if self.wifi_attempt.is_some() {
+                rx.recv_timeout(WIFI_CHECK)
+            } else {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match cmd {
+                Ok(cmd) => self.handle(cmd),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.follow_wifi();
+        }
+    }
+
+    /// Reports how connecting to a WiFi network ended, once it did.
+    fn follow_wifi(&mut self) {
+        let Some((attempt, since)) = self.wifi_attempt.take() else {
+            return;
+        };
+        let Some(w) = self.wifi() else { return };
+        let ssid = &attempt.ssid;
+        let event = match w.progress(&attempt) {
+            Progress::Connecting if since.elapsed() < WIFI_MAX_WAIT => {
+                self.wifi_attempt = Some((attempt, since));
+                return;
+            }
+            Progress::Connecting => {
+                log::warn!("still connecting to {ssid}; not waiting any longer");
+                None
+            }
+            Progress::Connected => Some(SysEvent::Info(format!("Connected to {ssid}"))),
+            Progress::Failed => {
+                if let Err(e) = w.forget_attempt(&attempt) {
+                    log::warn!("could not forget {ssid}: {e:#}");
+                }
+                Some(SysEvent::Error(if attempt.is_new() {
+                    format!("Could not connect to {ssid}. Check the password and try again.")
+                } else {
+                    format!("Could not connect to {ssid}")
+                }))
+            }
+        };
+        if let Some(e) = event {
+            let _ = self.events.send(e);
+        }
+        self.report_wifi();
+    }
+
+    /// Stops following the network being connected to, as another one was
+    /// picked or WiFi goes off: one that was new and never worked is
+    /// forgotten.
+    fn drop_wifi_attempt(&mut self) {
+        let Some((attempt, _)) = self.wifi_attempt.take() else {
+            return;
+        };
+        let Some(w) = self.wifi() else { return };
+        if w.progress(&attempt) != Progress::Connected {
+            if let Err(e) = w.forget_attempt(&attempt) {
+                log::warn!("could not forget {}: {e:#}", attempt.ssid);
+            }
         }
     }
 
@@ -119,21 +191,32 @@ impl Worker {
             SysCmd::RefreshWifi => self.report_wifi(),
             SysCmd::RefreshBt => self.report_bt(),
             SysCmd::SetWifi(on) => {
+                if !on {
+                    self.drop_wifi_attempt();
+                }
                 if let Some(Err(e)) = self.wifi().map(|w| w.set_enabled(on)) {
                     self.error("WiFi", e);
                 }
                 self.report_wifi();
             }
             SysCmd::ScanWifi => {
-                if let Some(Err(e)) = self.wifi().map(|w| w.request_scan()) {
-                    self.error("WiFi scan", e);
+                match self.wifi().map(|w| w.request_scan()) {
+                    Some(Ok(())) => self.wifi_scan = Some(Instant::now()),
+                    Some(Err(e)) => self.error("WiFi scan", e),
+                    None => {}
                 }
-                self.wifi_status = "Scanning…".into();
                 self.report_wifi();
             }
+            // Tapped again while it connects: let it.
+            SysCmd::ConnectWifi {
+                ssid,
+                password: None,
+            } if self
+                .wifi_attempt
+                .as_ref()
+                .is_some_and(|(a, _)| a.ssid == ssid) => {}
             SysCmd::ConnectWifi { ssid, password } => {
-                self.wifi_status = format!("Connecting to {ssid}…");
-                self.report_wifi();
+                self.drop_wifi_attempt();
                 let result = self.wifi().map(|w| {
                     let nets = w.networks()?;
                     let net = nets
@@ -143,21 +226,19 @@ impl Worker {
                     w.connect_to(net, password.as_deref())
                 });
                 match result {
-                    Some(Ok(())) => {
-                        self.wifi_status = format!("Connecting to {ssid}");
+                    Some(Ok(attempt)) => {
+                        self.wifi_attempt = Some((attempt, Instant::now()));
                         let _ = self
                             .events
                             .send(SysEvent::Info(format!("Connecting to {ssid}")));
                     }
-                    Some(Err(e)) => {
-                        self.wifi_status.clear();
-                        self.error("WiFi", e);
-                    }
+                    Some(Err(e)) => self.error("WiFi", e),
                     None => {}
                 }
                 self.report_wifi();
             }
             SysCmd::DisconnectWifi => {
+                self.drop_wifi_attempt();
                 if let Some(Err(e)) = self.wifi().map(|w| w.disconnect()) {
                     self.error("WiFi", e);
                 }
@@ -188,14 +269,11 @@ impl Worker {
                 self.bt_status = "Connecting…".into();
                 self.report_bt();
                 self.bt_scanning = false;
-                match self.bt().map(|b| b.pair_and_connect(&path)) {
-                    Some(Ok(())) => self.bt_status = "Connected".into(),
-                    Some(Err(e)) => {
-                        self.bt_status.clear();
-                        self.error("Bluetooth", e);
-                    }
-                    None => {}
+                // When it works, the device itself says that it is connected.
+                if let Some(Err(e)) = self.bt().map(|b| b.pair_and_connect(&path)) {
+                    self.error("Bluetooth", e);
                 }
+                self.bt_status.clear();
                 self.report_bt();
             }
             SysCmd::DisconnectBt(path) => {
@@ -234,7 +312,11 @@ impl Worker {
     }
 
     fn report_wifi(&mut self) {
-        let status = self.wifi_status.clone();
+        let connecting = self
+            .wifi_attempt
+            .as_ref()
+            .map(|(a, _)| format!("Connecting to {}…", a.ssid));
+        let scanning = self.wifi_scan.is_some_and(|t| t.elapsed() < WIFI_SCAN_TIME);
         let ev = match self.wifi() {
             Some(w) if w.is_available() => {
                 let enabled = w.enabled().unwrap_or(false);
@@ -243,11 +325,12 @@ impl Worker {
                 } else {
                     Vec::new()
                 };
-                let status = match networks.iter().find(|n| n.active) {
-                    Some(n) => format!("Connected to {}", n.ssid),
-                    None if !enabled => "Off".into(),
-                    None if status.is_empty() => "Not connected".into(),
-                    None => status,
+                let status = match (connecting, networks.iter().find(|n| n.active)) {
+                    _ if !enabled => "Off".into(),
+                    (Some(c), _) => c,
+                    (None, Some(n)) => format!("Connected to {}", n.ssid),
+                    (None, None) if scanning => "Scanning…".into(),
+                    (None, None) => "Not connected".into(),
                 };
                 SysEvent::Wifi {
                     available: true,

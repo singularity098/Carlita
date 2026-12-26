@@ -185,7 +185,8 @@ installed.
 Files are stored in `~/.config/carlita/settings.json`,
 `~/.local/share/carlita/presets/*.json` and `~/.cache/carlita/plugins.json`
 (next to `scan.log`, which says what the last plugin scan that had anything
-to do found, and why plugins failed). Recording projects go in
+to do found, and why plugins failed). A file that cannot be read is kept as
+`<name>.unreadable` before a new one takes its place. Recording projects go in
 `~/Music/Carlita` (the XDG music folder) unless another folder is picked in
 options → Record.
 

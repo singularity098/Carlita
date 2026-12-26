@@ -63,7 +63,7 @@ Swiping in from the right edge opens settings, including WiFi and Bluetooth.
 - Opens with a swipe from a host-owned strip on the right screen edge, or a visible button
 - **Audio:** device, sample rate, buffer size, current latency
 - **Presets:** save, save as, load, rename, delete; a preset remembers which plugin was shown (and each track's last shown plugin) and shows it again when loaded; once it has loaded, a message says so in the middle of the window, only briefly (decided 2026-12-24); other messages show at the bottom
-- **WiFi:** on/off toggle, list of networks, connect with an on-screen keyboard (via NetworkManager over D-Bus)
+- **WiFi:** on/off toggle, list of networks, connect with an on-screen keyboard (via NetworkManager over D-Bus); a new network that could not be joined is not kept, so a mistyped password can be typed again
 - **Bluetooth:** on/off toggle, list of paired and nearby devices, pair and connect (via BlueZ over D-Bus)
 - **Display:** theme, fullscreen / windowed, plugin editor size (100–200% on top of the desktop's scale, for touchscreens), brightness if the hardware supports it
 - **System:** a page of its own (decided 2026-11-15, replacing the icon buttons at the top of every page): Rescan plugins, Full rescan, Quit Carlita, Restart Carlita, Restart computer and Shut down computer, each an icon with its name, all but the rescans asking first (Rescan and Quit back on 2026-11-15; the plugin browser can still rescan and the track bar's close button still quits); the app version under the page title

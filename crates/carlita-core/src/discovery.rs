@@ -234,6 +234,46 @@ pub fn is_yabridge_path(target: &str) -> bool {
 /// open long after.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The same for its error output, which is only read for the scan log.
+const ERROR_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The last lines of a probe's error output.
+#[derive(Default)]
+struct ErrorTail {
+    lines: std::collections::VecDeque<String>,
+    /// What came after the last line break.
+    partial: Vec<u8>,
+}
+
+impl ErrorTail {
+    fn add(&mut self, bytes: &[u8]) {
+        self.partial.extend_from_slice(bytes);
+        while let Some(i) = self.partial.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.partial.drain(..=i).collect();
+            let line = String::from_utf8_lossy(&line).trim_end().to_string();
+            if line.is_empty() {
+                continue;
+            }
+            if self.lines.len() == ERROR_LINES {
+                self.lines.pop_front();
+            }
+            self.lines.push_back(line);
+        }
+    }
+
+    /// The lines, with a last one that has no line break (yet).
+    fn text(&self) -> String {
+        let partial = String::from_utf8_lossy(&self.partial)
+            .trim_end()
+            .to_string();
+        let mut lines: Vec<&str> = self.lines.iter().map(String::as_str).collect();
+        if !partial.is_empty() {
+            lines.push(&partial);
+        }
+        lines[lines.len().saturating_sub(ERROR_LINES)..].join("\n")
+    }
+}
+
 /// Runs `carla-discovery-native <format> <target>` with a timeout.
 pub fn probe(
     discovery_tool: &Path,
@@ -282,42 +322,27 @@ pub fn probe(
     // The error output (yabridge and Wine report there), for the scan log.
     // Only its last lines are kept.
     let mut stderr = child.stderr.take().expect("piped stderr");
-    let errors = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    let errors = std::sync::Arc::new(std::sync::Mutex::new(ErrorTail::default()));
+    let (all_read_tx, all_read) = std::sync::mpsc::channel::<()>();
     {
         let errors = errors.clone();
         std::thread::spawn(move || {
+            // Dropped with the thread: tells `error_text` there is no more.
+            let _all_read = all_read_tx;
             let mut buf = [0u8; 8192];
-            let mut partial = Vec::new();
             loop {
                 match stderr.read(&mut buf) {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        partial.extend_from_slice(&buf[..n]);
-                        while let Some(i) = partial.iter().position(|&b| b == b'\n') {
-                            let line: Vec<u8> = partial.drain(..=i).collect();
-                            let line = String::from_utf8_lossy(&line).trim_end().to_string();
-                            if line.is_empty() {
-                                continue;
-                            }
-                            let mut e = errors.lock().unwrap();
-                            if e.len() == ERROR_LINES {
-                                e.pop_front();
-                            }
-                            e.push_back(line);
-                        }
-                    }
+                    Ok(n) => errors.lock().unwrap().add(&buf[..n]),
                 }
             }
         });
     }
     let error_text = move || {
-        errors
-            .lock()
-            .unwrap()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
+        // The thread above may not have got to the last lines yet, and those
+        // are the ones that say what went wrong.
+        let _ = all_read.recv_timeout(ERROR_DRAIN_TIMEOUT);
+        errors.lock().unwrap().text()
     };
 
     // Read stdout on a helper thread so a chatty plugin cannot fill the pipe
@@ -805,6 +830,32 @@ carla-discovery::end::------------
     /// Scans a folder of CLAP files with a stand-in for Carla's tool that
     /// notes each run, fails for "bad" files and names a plugin after the
     /// file's contents.
+    #[test]
+    fn failed_probe_keeps_its_last_words() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("probe.sh");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do echo \"line $i\" >&2; done\n\
+             printf 'cannot open shared object file' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ProbeResult::Failed(_, errors) = probe(
+            &tool,
+            PluginFormat::Vst3,
+            "/x.vst3",
+            Duration::from_secs(10),
+        ) else {
+            panic!("the probe fails");
+        };
+        let lines: Vec<&str> = errors.lines().collect();
+        assert_eq!(lines.len(), ERROR_LINES);
+        assert_eq!(lines[0], "line 3");
+        assert_eq!(lines[ERROR_LINES - 1], "cannot open shared object file");
+    }
+
     #[test]
     fn quick_scan_probes_only_what_changed() {
         use std::os::unix::fs::PermissionsExt;
