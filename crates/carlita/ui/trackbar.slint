@@ -452,13 +452,7 @@ export component TrackBar inherits Rectangle {
 
         if Recording.project != "": RecordControl { }
 
-        // The same window controls in a window and in fullscreen; in
-        // fullscreen there is also a button that hides the bar again.
-        if root.fullscreen: WindowButton {
-            icon: "M 3 9 L 7 5 L 11 9";
-            tip: "Hide this bar";
-            clicked => { root.dismiss(); }
-        }
+        // The same window controls in a window and in fullscreen.
         WindowButton {
             icon: root.fullscreen
                 // Leave fullscreen: corners pointing inwards.
