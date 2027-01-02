@@ -168,6 +168,13 @@ export global Options {
     in property <bool> keyboard-visible;
     callback set-keyboard(bool);
 
+    // Whether resting the mouse on the left, right or bottom edge brings in
+    // what is there (0 left, 1 right, 2 the keyboard).
+    in property <bool> hover-left: true;
+    in property <bool> hover-right: true;
+    in property <bool> hover-keyboard;
+    callback set-hover(int, bool);
+
     // ---- system (the System page)
     in property <string> version;
     in property <string> plugin-count;
@@ -713,6 +720,37 @@ component DisplayPage inherits VerticalLayout {
             tip: "Fullscreen maximizes the window instead of using the window manager's fullscreen";
             checked: Options.fullscreen-maximized;
             toggled(v) => { Options.set-fullscreen-maximized(v); }
+        }
+    }
+    SettingRow {
+        label: "Open on hover";
+        detail: "Which come in when the mouse rests on their edge";
+        HorizontalLayout {
+            spacing: 8px;
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.window-line;
+                icon-solid: Icons.left-side-solid;
+                active: Options.hover-left;
+                tip: "Chain (left edge)";
+                clicked => { Options.set-hover(0, !Options.hover-left); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.window-line;
+                icon-solid: Icons.bottom-side-solid;
+                active: Options.hover-keyboard;
+                tip: "Keyboard (bottom edge)";
+                clicked => { Options.set-hover(2, !Options.hover-keyboard); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.window-line;
+                icon-solid: Icons.right-side-solid;
+                active: Options.hover-right;
+                tip: "Options (right edge)";
+                clicked => { Options.set-hover(1, !Options.hover-right); }
+            }
         }
     }
     SectionTitle { text: "EDGE SWIPE AREA"; }

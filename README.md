@@ -45,9 +45,9 @@ touchscreen.
   pointer at the very edge brings a tab or the sidebar in (in a window with a
   frame, just inside the resize border); a sidebar brought in that way goes
   again when the pointer leaves it, unless something in it was clicked. Each
-  panel has a button that folds it away again. A switch beside each edge's
-  tab, and beside the open panel or on the piano, says whether resting the
-  mouse there opens it (on for the sides, off for the piano to start with).
+  panel has a button that folds it away again. *Open on hover* on
+  the Display page says which edges open by resting the mouse there (the
+  sides to start with, not the piano).
 * A preset can be starred to load at startup. Without one, the start screen
   (above) lists the presets: tap one to load it. Presets can be hidden from
   the list (Show hidden presets brings them back).

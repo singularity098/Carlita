@@ -362,15 +362,18 @@ export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <string> icon-solid;
     in property <bool> danger;
+    // Switched on: filled with the theme's paint.
+    in property <bool> active;
     in property <string> tip;
     callback clicked;
     width: 44px;
     height: 44px;
     border-radius: 22px;
-    background: touch.pressed ? (root.danger ? Theme.danger.darker(20%) : Theme.pressed)
+    background: root.active ? (touch.pressed ? Theme.paint-pressed : Theme.paint)
+        : touch.pressed ? (root.danger ? Theme.danger.darker(20%) : Theme.pressed)
         : touch.has-hover && root.danger ? Theme.danger.transparentize(30%)
         : transparent;
-    border-width: 1px;
+    border-width: root.active ? 0 : 1px;
     border-color: root.danger ? Theme.danger.transparentize(touch.has-hover ? 0% : 50%)
         : touch.has-hover ? Theme.border-hover : Theme.border-strong;
     Icon {
@@ -381,7 +384,8 @@ export component IconButton inherits Rectangle {
         line: root.icon;
         solid: root.icon-solid;
         weight: 1.8;
-        tint: root.danger && (touch.pressed || touch.has-hover) ? #ffffff
+        tint: root.active ? Theme.on-paint
+            : root.danger && (touch.pressed || touch.has-hover) ? #ffffff
             : root.danger ? Theme.danger.brighter(30%)
             : touch.pressed || touch.has-hover ? Theme.text : Theme.text-dim;
     }
@@ -493,27 +497,4 @@ export component Dropdown inherits Rectangle {
             }
         }
     }
-}
-
-// Beside an edge's tab, and beside the panel it brings out: whether that
-// panel opens when the mouse rests on the edge.
-export component HoverSwitch inherits Rectangle {
-    in property <bool> on;
-    callback toggled;
-    out property <bool> has-hover: touch.has-hover;
-    width: 44px;
-    height: 44px;
-    border-radius: 10px;
-    background: touch.pressed ? Theme.paint : #000000a0;
-    border-width: 1px;
-    border-color: touch.pressed ? transparent : root.on ? Theme.accent : Theme.border-hover;
-    Icon {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        line: root.on ? Icons.hover-line : Icons.hover-off-line;
-        weight: 1.7;
-        tint: touch.pressed ? Theme.on-paint : root.on ? Theme.accent : Theme.text-dim;
-    }
-    touch := TouchArea { clicked => { root.toggled(); } }
-    Tip { text: root.on ? "Opens on hover (click to turn off)" : "Does not open on hover (click to turn on)"; hover: touch.has-hover; pressed: touch.pressed; }
 }

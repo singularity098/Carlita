@@ -16,7 +16,7 @@
 import "../../../assets/fonts/Jost-Light.ttf";
 import "../../../assets/fonts/Jost-Regular.ttf";
 import { Theme, ThemeLook } from "theme.slint";
-import { IconButton, BigButton, BigSlider, Toggle, SectionTitle, HoverSwitch } from "widgets.slint";
+import { IconButton, BigButton, BigSlider, Toggle, SectionTitle } from "widgets.slint";
 import { SlotItem, TrackItem, PluginItem, ParamItem, WifiItem, BtItem, MappingItem, IoChoice } from "types.slint";
 import { ChainPanel, TrackIo } from "chain.slint";
 import { PluginBrowser } from "browser.slint";
@@ -41,37 +41,21 @@ component EdgeStrip inherits Rectangle {
     callback tap;
     // The mouse came to rest on the strip (no button held).
     callback hover;
+    // Whether resting the mouse here brings the sidebar in.
+    in property <bool> auto;
     // How far in from the edge the mouse brings the tab and the sidebar:
     // the strip is wider for touch (a finger swiping in from the bezel
     // first lands some way in), but a mouse stops at the screen's edge, and
     // the strip over an editor should not open the sidebar each time the
     // pointer goes near it.
     in property <length> hover-width: self.width;
-    // Whether resting the mouse here brings the sidebar in, and the switch
-    // under the tab that says so.
-    in property <bool> auto;
-    callback toggle-auto;
     // The mouse is over the strip (its tab shows).
-    out property <bool> hovered: self.visible && root.tab-shown;
-    property <bool> near: strip.has-hover && root.in-hover-zone;
-    property <bool> over: strip.has-hover || tab-touch.has-hover || auto-switch.has-hover;
-    // Once shown, the tab stays while the mouse is near: the way to the
-    // switch leads out of the hover zone. The window drops this when the
-    // pointer moves away (`pointer-moved`).
-    in-out property <bool> latched;
-    property <bool> tab-shown: root.near || tab-touch.has-hover || auto-switch.has-hover || root.latched;
-    changed near => { if root.near { root.latched = true; } }
-    // Or, after a while, when the pointer has left the window. (Not at once:
-    // over the editor host's edge windows, releasing a click reads as the
-    // pointer leaving.)
-    Timer {
-        interval: 1500ms;
-        running: root.latched && !root.over;
-        triggered => { root.latched = false; }
-    }
+    out property <bool> hovered: self.visible && ((strip.has-hover && root.in-hover-zone) || tab-touch.has-hover);
     out property <length> tab-width: tab.width;
 
-    property <bool> in-hover-zone: root.right-side ? strip.mouse-x >= root.width - root.hover-width : strip.mouse-x < root.hover-width;
+    // (Without that, the tab shows anywhere on the strip, so that it does
+    // not go while the mouse moves to it.)
+    property <bool> in-hover-zone: !root.auto || (root.right-side ? strip.mouse-x >= root.width - root.hover-width : strip.mouse-x < root.hover-width);
     property <float> amount: 0;
     // How far the finger went in, and when it came down.
     property <length> dragged: 0;
@@ -81,15 +65,14 @@ component EdgeStrip inherits Rectangle {
     // does not bring the sidebar in.
     Timer {
         interval: 80ms;
-        running: root.auto && root.visible && (root.near || tab-touch.has-hover)
-            && !auto-switch.has-hover && !strip.pressed && !tab-touch.pressed;
+        running: root.auto && root.hovered && !strip.pressed && !tab-touch.pressed;
         triggered => { root.hover(); }
     }
 
     // Visible tab, only while the mouse hovers the edge (so editors can use
     // the full screen otherwise).
     tab := Rectangle {
-        visible: root.tab-shown;
+        visible: (strip.has-hover && root.in-hover-zone) || tab-touch.has-hover;
         width: 44px;
         height: 120px;
         x: root.right-side ? root.width - self.width : 0;
@@ -139,13 +122,6 @@ component EdgeStrip inherits Rectangle {
                 root.dragged = 0;
             }
         }
-    }
-    auto-switch := HoverSwitch {
-        visible: root.tab-shown;
-        x: root.right-side ? root.width - self.width : 0;
-        y: tab.y + tab.height + 8px;
-        on: root.auto;
-        toggled => { root.toggle-auto(); }
     }
 }
 
@@ -200,18 +176,17 @@ component BottomStrip inherits Rectangle {
     // The mouse came to rest on the strip, and `auto` says that opens it.
     callback hover;
     in property <bool> auto;
-    callback toggle-auto;
-    out property <bool> hovered: self.visible && (strip.has-hover || tab-touch.has-hover || auto-switch.has-hover);
+    out property <bool> hovered: self.visible && (strip.has-hover || tab-touch.has-hover);
     out property <length> tab-height: tab.height;
 
     Timer {
         interval: 80ms;
-        running: root.auto && root.hovered && !auto-switch.has-hover && !strip.pressed && !tab-touch.pressed;
+        running: root.auto && root.hovered && !strip.pressed && !tab-touch.pressed;
         triggered => { root.hover(); }
     }
 
     tab := Rectangle {
-        visible: root.hovered;
+        visible: strip.has-hover || tab-touch.has-hover;
         width: 120px;
         height: 36px;
         x: (root.width - self.width) / 2;
@@ -245,14 +220,6 @@ component BottomStrip inherits Rectangle {
                 root.open();
             }
         }
-    }
-    auto-switch := HoverSwitch {
-        visible: tab.visible;
-        x: tab.x + tab.width + 8px;
-        y: root.height - self.height;
-        height: tab.height;
-        on: root.auto;
-        toggled => { root.toggle-auto(); }
     }
 }
 
@@ -314,16 +281,6 @@ export component MainWindow inherits Window {
     property <bool> right-by-hover;
     // The same for the keyboard and the bottom edge.
     property <bool> keyboard-by-hover;
-    // Whether resting the mouse on the left, right or bottom edge brings in
-    // what is there.
-    in property <bool> hover-left: true;
-    in property <bool> hover-right: true;
-    in property <bool> hover-keyboard;
-    // (0 left, 1 right, 2 the keyboard)
-    callback set-hover(int, bool);
-    // Where the switch beside an open sidebar sits: level with the one
-    // under the edge's tab.
-    property <length> switch-y: root.top-inset + (root.height - root.top-inset) / 2 + 68px;
     property <length> left-width: min(460px, root.width * 0.9);
 
     // Track bar: docked in a window; in fullscreen 0 = hidden, 1 = shown.
@@ -549,10 +506,8 @@ export component MainWindow inherits Window {
     // Where the sidebars sit once fully out (window coordinates). Measured
     // against where they end up, not where they are mid-slide, so the
     // pointer resting on the edge is inside the sidebar from the start.
-    // (The switch beside a sidebar counts as part of it.)
-    function by-switch(y: length) -> bool { y >= root.switch-y - 12px && y < root.switch-y + 56px }
-    function over-left(x: length, y: length) -> bool { x < root.left-width + (root.by-switch(y) ? 62px : 0) && y >= root.top-inset }
-    function over-right(x: length, y: length) -> bool { x >= root.width - root.right-width - (root.by-switch(y) ? 62px : 0) && y >= root.top-inset }
+    function over-left(x: length, y: length) -> bool { x < root.left-width && y >= root.top-inset }
+    function over-right(x: length, y: length) -> bool { x >= root.width - root.right-width && y >= root.top-inset }
     function over-keyboard(y: length) -> bool { y >= root.height - root.keyboard-height }
     function close-hover-keyboard() {
         if root.keyboard-by-hover {
@@ -572,9 +527,6 @@ export component MainWindow inherits Window {
     // event filter before any element sees it (a click on a button inside a
     // sidebar never reaches anything but that button).
     public function pointer-moved(x: length, y: length) {
-        // The edge tabs and their switches reach this far in.
-        if x > root.edge-inset + 64px { left-strip.latched = false; }
-        if x < root.width - root.edge-inset - 64px { right-strip.latched = false; }
         if root.overlay-open { return; }
         if root.left-by-hover && root.left-pos > 0 && !root.left-dragging && !root.over-left(x, y) {
             root.close-left();
@@ -866,8 +818,6 @@ export component MainWindow inherits Window {
         octaves: root.width > 1100px ? 4 : root.width > 800px ? 3 : 2;
         note(n, on) => { root.piano-note(n, on); }
         octave(d) => { root.piano-octave(d); }
-        hover-opens: root.hover-keyboard;
-        toggle-hover => { root.set-hover(2, !root.hover-keyboard); }
         close => {
             root.keyboard-by-hover = false;
             Options.set-keyboard(false);
@@ -883,8 +833,7 @@ export component MainWindow inherits Window {
             root.keyboard-by-hover = false;
             Options.set-keyboard(true);
         }
-        auto: root.hover-keyboard;
-        toggle-auto => { root.set-hover(2, !root.hover-keyboard); }
+        auto: Options.hover-keyboard;
         hover => {
             if root.left-pos == 0 && root.right-pos == 0 && (root.top-pos == 0 || root.top-by-hover) && !root.overlay-open {
                 root.keyboard-by-hover = true;
@@ -1004,20 +953,6 @@ export component MainWindow inherits Window {
         page-opened(i) => { root.options-page(i); }
     }
 
-    // Beside an open sidebar: whether its edge opens it on hover.
-    if root.left-pos > 0: HoverSwitch {
-        x: chain-panel.x + chain-panel.width + 8px;
-        y: root.switch-y;
-        on: root.hover-left;
-        toggled => { root.set-hover(0, !root.hover-left); }
-    }
-    if root.right-pos > 0: HoverSwitch {
-        x: options-panel.x - self.width - 8px;
-        y: root.switch-y;
-        on: root.hover-right;
-        toggled => { root.set-hover(1, !root.hover-right); }
-    }
-
     // Fullscreen: the track bar slides down over everything, with a scrim
     // below it that closes it on a tap.
     if !root.docked && root.top-pos > 0: Rectangle {
@@ -1096,8 +1031,7 @@ export component MainWindow inherits Window {
             if open { root.open-left(); } else { root.close-left(); }
         }
         tap => { root.open-left(); }
-        auto: root.hover-left;
-        toggle-auto => { root.set-hover(0, !root.hover-left); }
+        auto: Options.hover-left;
         // Not while something else is out (the fullscreen track bar that came
         // in by hover goes as the pointer leaves it anyway).
         hover => {
@@ -1128,8 +1062,7 @@ export component MainWindow inherits Window {
             if open { root.open-right(); } else { root.close-right(); }
         }
         tap => { root.open-right(); }
-        auto: root.hover-right;
-        toggle-auto => { root.set-hover(1, !root.hover-right); }
+        auto: Options.hover-right;
         hover => {
             if root.left-pos == 0 && root.right-pos == 0 && (root.top-pos == 0 || root.top-by-hover) && !root.overlay-open {
                 root.open-right();

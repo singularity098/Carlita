@@ -1,6 +1,6 @@
 // On-screen keyboards: a QWERTY keyboard for text entry and a piano.
 import { Theme } from "theme.slint";
-import { BigButton, CollapseButton, HoverSwitch, TextUtil } from "widgets.slint";
+import { BigButton, CollapseButton, TextUtil } from "widgets.slint";
 import { Icons } from "icons.slint";
 
 export { TextUtil }
@@ -208,9 +208,6 @@ export component Piano inherits Rectangle {
     callback octave(int);
     // Fold the keyboard away.
     callback close;
-    // Whether resting the mouse on the bottom edge brings it in.
-    in property <bool> hover-opens;
-    callback toggle-hover;
 
     background: Theme.popup;
     border-width: 1px;
@@ -332,15 +329,10 @@ export component Piano inherits Rectangle {
         VerticalLayout {
             width: 44px;
             alignment: start;
-            spacing: 6px;
             CollapseButton {
                 icon: Icons.chevron-down;
                 tip: "Hide the keyboard";
                 clicked => { root.close(); }
-            }
-            HoverSwitch {
-                on: root.hover-opens;
-                toggled => { root.toggle-hover(); }
             }
         }
     }

@@ -16,9 +16,11 @@ export global IconArt {
 }
 
 export global Icons {
-    // A mouse pointer: a panel that opens on hover; struck through, not.
-    out property <string> hover-line: "M 7 3.5 L 7 17.5 L 10.7 14.2 L 13.2 20 L 16 18.8 L 13.6 13.2 L 18.5 13 Z";
-    out property <string> hover-off-line: "M 7 3.5 L 7 17.5 L 10.7 14.2 L 13.2 20 L 16 18.8 L 13.6 13.2 L 18.5 13 Z M 4 20 L 20 4";
+    // A window, and (solid) the side of it a panel comes in from.
+    out property <string> window-line: "M 5 4 L 19 4 A 2 2 0 0 1 21 6 L 21 18 A 2 2 0 0 1 19 20 L 5 20 A 2 2 0 0 1 3 18 L 3 6 A 2 2 0 0 1 5 4 Z";
+    out property <string> left-side-solid: "M 3 6 A 2 2 0 0 1 5 4 L 10 4 L 10 20 L 5 20 A 2 2 0 0 1 3 18 Z";
+    out property <string> right-side-solid: "M 14 4 L 19 4 A 2 2 0 0 1 21 6 L 21 18 A 2 2 0 0 1 19 20 L 14 20 Z";
+    out property <string> bottom-side-solid: "M 3 13 L 21 13 L 21 18 A 2 2 0 0 1 19 20 L 5 20 A 2 2 0 0 1 3 18 Z";
     // Speaker and sound waves.
     out property <string> audio-solid: "M 3 9 L 7 9 L 12 4.5 L 12 19.5 L 7 15 L 3 15 Z";
     out property <string> audio-line: "M 15.5 8.8 A 4.5 4.5 0 0 1 15.5 15.2 M 18.4 5.8 A 8.6 8.6 0 0 1 18.4 18.2";
