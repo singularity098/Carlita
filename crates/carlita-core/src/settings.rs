@@ -83,6 +83,11 @@ pub struct DisplaySettings {
     /// (Renamed from `edge_swipe_width`, whose 6 caught too few swipes, so
     /// saved settings pick up the new default.)
     pub side_swipe_width: u32,
+    /// Whether resting the mouse on the left, right or bottom edge brings
+    /// in the chain, the options or the on-screen keyboard.
+    pub hover_left: bool,
+    pub hover_right: bool,
+    pub hover_keyboard: bool,
     /// The UI theme, by name (`Theme.names` in `ui/theme.slint`; unknown
     /// names fall back to the first, Iris). Never rename a theme.
     pub theme: String,
@@ -125,6 +130,9 @@ impl Default for DisplaySettings {
             maximized: false,
             brightness: None,
             side_swipe_width: 16,
+            hover_left: true,
+            hover_right: true,
+            hover_keyboard: false,
             theme: "Iris".into(),
             editor_zoom: 100,
         }

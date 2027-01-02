@@ -494,3 +494,26 @@ export component Dropdown inherits Rectangle {
         }
     }
 }
+
+// Beside an edge's tab, and beside the panel it brings out: whether that
+// panel opens when the mouse rests on the edge.
+export component HoverSwitch inherits Rectangle {
+    in property <bool> on;
+    callback toggled;
+    out property <bool> has-hover: touch.has-hover;
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    background: touch.pressed ? Theme.paint : #000000a0;
+    border-width: 1px;
+    border-color: touch.pressed ? transparent : root.on ? Theme.accent : Theme.border-hover;
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        line: root.on ? Icons.hover-line : Icons.hover-off-line;
+        weight: 1.7;
+        tint: touch.pressed ? Theme.on-paint : root.on ? Theme.accent : Theme.text-dim;
+    }
+    touch := TouchArea { clicked => { root.toggled(); } }
+    Tip { text: root.on ? "Opens on hover (click to turn off)" : "Does not open on hover (click to turn on)"; hover: touch.has-hover; pressed: touch.pressed; }
+}

@@ -601,6 +601,9 @@ impl App {
         }
         ui.window().set_fullscreen(d.fullscreen && !max_fs);
         ui.set_side_touch_width(d.side_swipe_width as f32);
+        ui.set_hover_left(d.hover_left);
+        ui.set_hover_right(d.hover_right);
+        ui.set_hover_keyboard(d.hover_keyboard);
         apply_theme(ui, &d.theme);
         ui.set_browser_formats(strings(PluginFormat::ALL.iter().map(|f| f.label())));
         ui.set_browser_categories(strings(PluginCategory::ALL.iter().map(|c| c.label())));
@@ -706,6 +709,11 @@ impl App {
                             ui.invoke_pointer_pressed(cursor.0, cursor.1);
                         }
                     }
+                    WindowEvent::CursorLeft { .. } => {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_pointer_left();
+                        }
+                    }
                     _ => {}
                 }
                 EventResult::Propagate
@@ -723,6 +731,20 @@ impl App {
             .open_replace(SlotId(id as u64)));
         on!(ui, on_drag_hover, |a, row: i32, y: f32| a
             .drag_hover(row as usize, y));
+        on!(ui, on_set_hover, |a, edge: i32, v: bool| {
+            let d = &mut a.settings.display;
+            match edge {
+                0 => d.hover_left = v,
+                1 => d.hover_right = v,
+                _ => d.hover_keyboard = v,
+            }
+            let (left, right, keyboard) = (d.hover_left, d.hover_right, d.hover_keyboard);
+            let ui = a.ui();
+            ui.set_hover_left(left);
+            ui.set_hover_right(right);
+            ui.set_hover_keyboard(keyboard);
+            a.save_settings();
+        });
         on!(ui, on_drag_drop, |a, row: i32| a.drag_drop(row as usize));
         on!(ui, on_split_slot, |a, id: i32| {
             if a.rig.split(SlotId(id as u64)) {
